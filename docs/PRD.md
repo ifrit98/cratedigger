@@ -391,12 +391,56 @@ review.
 ### Phase 4 — sustainability
 
 The direct revenue path is poor: beets is free and entrenched, Picard is free
-and official. In descending order of realism:
+and official. Section 10 reordered these on provenance rather than on appeal:
 
-1. **Open source.** The value is the artifact and the reputation. Default.
-2. **Services.** Archive cataloguing for labels, stations, estates.
+1. **Open source — decided, doing it now.** The value is the artifact and the
+   reputation. MIT code plus the LICENSE provenance note is already a
+   defensible posture; nothing is owed before publishing.
+2. **Services.** Archive cataloguing for labels, stations, estates. Lowest
+   legal friction of the paid options — work-for-hire on a client's own
+   archive redistributes nothing. Gated on **4.0**, because it is the artist
+   path pointed at somebody else's collection.
 3. **Hosted vocabulary.** A curated, versioned discography layer; engine free.
-4. **Consumer app.** Loses to Roon on ecosystem. Least realistic.
+   **Blocked on one email.** 87% of the vocabulary is CC0 and unencumbered;
+   the 221 KB that is not is the part worth paying for. Ask Wildmusic for
+   permission before scoping anything here.
+4. **Consumer app. Ruled out**, not merely least realistic. Loses to Roon on
+   ecosystem, and section 2 already says this is not who the tool is for.
+
+**4.0 Artist mode as a profile, not a fork**
+
+Everything artist-specific is already data — `coltrane.py` loads
+`vocab/artists/<slug>.json`, `artists --create` writes one, and both browsers
+already share `browser_core`. What is left is naming and three genuine leaks.
+Doing this is what turns "catalogue a client's archive" from a fork into a
+config file, which is why it sits under sustainability rather than under
+Phase 1.
+
+- **Fix the shared-core leak, which is a bug.** `browser_core` hardcodes
+  `coltrane.decisions.v1` as its localStorage key and
+  `coltrane-date-decisions.json` / `coltrane-selection.m3u8` as download
+  names. Two artist archives browsed on one machine therefore share a
+  decision store and overwrite each other with no warning. All three become
+  profile-derived.
+- **Rename the eight artist-pipeline modules** `coltrane_*` → `artist_*`.
+  They are already artist-agnostic in behaviour; only the names claim
+  otherwise. `coltrane_wild.py` is the exception and keeps a source name —
+  it scrapes one specific discography, and that *is* Coltrane-specific.
+- **Unhardcode the two consumers.** `doctor.py` checks for `coltrane_*.py`,
+  `coltrane_sessions.json` and `output-coltrane`; `export.py` imports
+  `coltrane_app` by name for `--artist`. Both read the configured profile
+  and output directory instead.
+- **Prove it with a second artist**, end to end, on a real folder — profile,
+  scan, build, browser — with no code edited between the two runs.
+
+Deliberately *not* in scope: generalising the session tier. It has no general
+equivalent, forcing one would be worse than keeping two shapes, and section 10
+settles that the tier stays a specialism. This is about how it is *selected*.
+
+**Done when:** a second artist's archive goes scan → browser with only a
+profile added; the Coltrane browser payload hashes identically before and
+after (the same guarantee 1.3 made); two archives open in one browser without
+sharing decisions; and `doctor` reports correctly for a non-Coltrane project.
 
 ---
 
@@ -437,15 +481,63 @@ matters rather than being a nice-to-have.
 | the general path stays second-class | Phase 1 exists entirely to prevent this |
 | tag writing destroys someone's tags | backup, undo and dry-run are requirements, not features |
 
-## 10. Open questions
+## 10. Resolved questions
 
-- Does the artist path stay a specialism, or become a *profile* over the
-  general model? The session tier has no general equivalent; forcing one may
-  be worse than maintaining two shapes.
-- Is the panel or the CLI primary for the target user? The archivist may well
-  prefer the CLI, in which case the panel is an onboarding surface only.
-- Where is the line between "curated vocabulary" and "redistributing someone
-  else's discography"? Currently drawn at attribution plus a rebuild path.
+The three questions this section carried were closed on 9 Sep 2026, by
+reading the code rather than by argument. Two turned out to be largely
+answered already; the third is the one that gates the business options.
+
+**Does the artist path stay a specialism, or become a profile?**
+**Both — it stays a specialism, selected by profile rather than by fork.**
+
+The session tier genuinely has no general equivalent and forcing one would be
+worse, so the tier stays. But nothing about it needs a separate codebase:
+`coltrane.py` already loads `vocab/artists/<slug>.json`, `artists --create`
+already writes one, and 1.3 already put both browsers on `browser_core`. What
+remains is plumbing, and one of the leaks is a bug rather than a blemish —
+`browser_core` hardcodes `coltrane.decisions.v1` as its localStorage key, so
+two artist archives browsed on one machine share a decision store and collide
+silently. Scoped as **Phase 4.0**.
+
+This is not an aesthetic question. Services — the most realistic revenue
+path — *is* the artist path run against someone else's archive. A fork you
+hand-edit does not scale past your own hours; a profile makes an engagement
+`artists --create` plus a sessions file.
+
+**Is the panel or the CLI primary?** **The CLI, and the panel is an
+onboarding and progress surface.** The code had already decided it: the
+panel's stage table is 23 entries that shell out to `-m cratedigger`, every
+flag that matters (`--limit`, `--key`, `--threshold`, `--write --yes`) is
+unreachable from it, and the one dangerous operation is deliberately refused
+there. That is the right shape for the archivist and for the cataloguer.
+
+Reopen this only if hosted vocabulary happens, where the panel becomes the
+natural place to browse and subscribe to a vocabulary layer. Deferring costs
+nothing.
+
+**Where is the line on vocabulary?** **At provenance, per file — and it is
+already drawn, unevenly.** Measured:
+
+| provenance | bytes | redistributable commercially |
+|---|---:|---|
+| MusicBrainz, CC0 — conductors, ensembles, both `_mb_cache`, `coltrane_mb_sessions`, `general_mb_works` | ~2.1 MB | yes, unrestricted |
+| David Wild extract — `coltrane_wild_sessions.json` | 185 KB | **no** — the LICENSE says seek permission |
+| Author's, reconciled against Wild — `coltrane_sessions`, `coltrane_personnel` | 36 KB | ambiguous, mixed provenance |
+
+87% of the vocabulary is CC0 and unencumbered. The blocked 221 KB is the most
+valuable part, which is the whole difficulty.
+
+The consequences are asymmetric, and they reorder Phase 4:
+
+- **Open source is clear today.** MIT code plus the LICENSE note is a
+  defensible posture for an attributed personal-use extract. No action owed.
+- **Hosted vocabulary is blocked on Wild specifically.** Two exits: ask
+  Wildmusic for permission — one email, and a yes is a moat nobody else has —
+  or sell only the CC0 layer plus the reconciliation itself. The
+  `confidence` and `source` fields and the decision records are the author's
+  work outright, and may be the honest product.
+- **Services sidesteps the question entirely.** Work-for-hire on a client's
+  archive produces their catalogue; nothing is redistributed.
 
 ---
 
