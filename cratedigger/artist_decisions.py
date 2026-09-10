@@ -1,9 +1,9 @@
 """Apply date decisions exported from the browser.
 
-    python coltrane_decisions.py --in ~/Downloads/coltrane-date-decisions.json
+    python artist_decisions.py --in ~/Downloads/coltrane-date-decisions.json
 
 Reads the JSON the Reconcile view exports and writes
-`vocab/coltrane_date_overrides.json`, which coltrane_build.py then treats as
+`vocab/coltrane_date_overrides.json`, which artist_build.py then treats as
 the highest-precedence source -- above folder names, above the discography
 table, above tags -- because it records a human decision with a citation.
 
@@ -17,7 +17,11 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OVERRIDES = os.path.join(HERE, "vocab", "coltrane_date_overrides.json")
+SLUG = os.environ.get("CRATEDIGGER_ARTIST", "coltrane")
+# Honours CRATEDIGGER_VOCAB like every other vocabulary writer; installed,
+# the package directory is read-only in practice.
+VOCAB = (os.environ.get("CRATEDIGGER_VOCAB") or os.path.join(HERE, "vocab"))
+OVERRIDES = os.path.join(VOCAB, SLUG + "_date_overrides.json")
 
 
 def main():
@@ -33,10 +37,10 @@ def main():
         sys.exit(f"no such file: {args.src}")
     with open(args.src, encoding="utf-8") as fh:
         incoming = json.load(fh)
-    if not incoming.get("_schema", "").startswith("coltrane-date-decisions"):
+    if "-date-decisions" not in incoming.get("_schema", ""):
         sys.exit("that file is not a decisions export")
 
-    existing = {"_schema": "coltrane-date-overrides/1", "overrides": {}}
+    existing = {"_schema": SLUG + "-date-overrides/1", "overrides": {}}
     if os.path.exists(args.out) and not args.replace:
         try:
             with open(args.out, encoding="utf-8") as fh:
@@ -72,7 +76,7 @@ def main():
         ov[path] = entry
 
     existing["_note"] = ("Human decisions. Highest precedence in "
-                         "coltrane_build.py -- above folder names, the "
+                         "artist_build.py -- above folder names, the "
                          "discography table and tags.")
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as fh:
@@ -86,7 +90,7 @@ def main():
     print(f"total overrides now: {len(ov):,}")
     print(f"\n-> {args.out}")
     print("\nRebuild to apply:")
-    print('  python coltrane_build.py --raw output-coltrane/raw_probe.jsonl '
+    print('  python artist_build.py --raw output-coltrane/raw_probe.jsonl '
           '--out output-coltrane --root "D:\\Coltrane"')
 
 

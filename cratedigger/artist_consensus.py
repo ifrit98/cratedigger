@@ -1,6 +1,6 @@
 """Three-way agreement between our table, Wild, and MusicBrainz.
 
-    python coltrane_consensus.py
+    python artist_consensus.py
 
 Two independent sources agreeing is far stronger evidence than either alone,
 and their disagreements are precisely the cases a human should look at. This
@@ -25,7 +25,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # somewhere writable without touching the install.
 VOCAB = (os.environ.get("CRATEDIGGER_VOCAB")
          or os.path.join(HERE, "vocab"))
-OUT = os.path.join(HERE, "output-coltrane")
+SLUG = os.environ.get("CRATEDIGGER_ARTIST", "coltrane")
+OUT = (os.environ.get("CRATEDIGGER_OUTPUT")
+       or os.path.join(HERE, "output-" + SLUG))
 
 
 def load(p, default):
@@ -37,7 +39,7 @@ def load(p, default):
 
 
 def main():
-    man = load(os.path.join(OUT, "coltrane.json"), {})
+    man = load(os.path.join(OUT, SLUG + ".json"), {})
     wild_rows = {}
     wpath = os.path.join(OUT, "wild_reconciliation.csv")
     if os.path.exists(wpath):
@@ -47,7 +49,7 @@ def main():
                     wild_rows.setdefault(r["album"], r)
 
     mb = {}
-    for s in load(os.path.join(VOCAB, "coltrane_mb_sessions.json"),
+    for s in load(os.path.join(VOCAB, SLUG + "_mb_sessions.json"),
                   {"sessions": []})["sessions"]:
         if s.get("dates"):
             mb[s["album"]] = s

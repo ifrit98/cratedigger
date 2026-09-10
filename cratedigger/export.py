@@ -105,6 +105,11 @@ def audit(data):
     return problems
 
 
+def slugify(name):
+    s = "".join(c.lower() if c.isalnum() else "-" for c in name)
+    return "-".join(x for x in s.split("-") if x) or "catalogue"
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__,
@@ -122,10 +127,11 @@ def main():
     # Reuse the real browsers' compaction so a shared copy cannot drift from
     # the one you use. Only the stripping is specific to sharing.
     if args.artist:
-        import coltrane_app
-        data = coltrane_app.compact(man)
+        import artist_app
+        data = artist_app.compact(man)
         name = args.title or "Archive"
         data.update({
+            "ns": "share-" + slugify(name),
             "title": name, "heading": name, "subheading": "catalogue",
             "facets": [["era", "Era"], ["lineup", "Lineup"],
                        ["prov", "Recording"], ["auth", "Issue"],
@@ -141,6 +147,7 @@ def main():
         data = general_app.compact(man)
         name = args.title or "Library"
         data.update({
+            "ns": "share-" + slugify(name),
             "title": name, "heading": name, "subheading": "catalogue",
             "facets": [["work", "Work"], ["composer", "Composer"],
                        ["genre", "Genre"], ["conductor", "Conductor"],

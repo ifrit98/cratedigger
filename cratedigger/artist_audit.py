@@ -1,6 +1,6 @@
 """Adversarial audit of the Coltrane manifest.
 
-    python coltrane_audit.py --manifest output-coltrane/coltrane.json
+    python artist_audit.py --manifest output-coltrane/coltrane.json
 
 Looks for things that are *wrong*, not things that are present. Every check
 prints examples so a claim can be verified rather than trusted. Exit code is
@@ -14,8 +14,9 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coltrane  # noqa: E402
+import artist  # noqa: E402
 
+SLUG = artist.ARTIST_SLUG
 HIGH, MED, LOW = "HIGH", "MED ", "LOW "
 findings = []
 
@@ -30,7 +31,8 @@ def report(sev, name, count, detail="", examples=()):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--manifest", default="output-coltrane/coltrane.json")
+    ap.add_argument("--manifest",
+                    default="output-%s/%s.json" % (SLUG, SLUG))
     ap.add_argument("--root", required=True,
                     help="archive root, so paths can be checked on disk")
     args = ap.parse_args()
@@ -45,7 +47,7 @@ def main():
 
     # ---------------------------------------------------------- dates
     bad = [r for r in rel if r["recording_date"]
-           and not coltrane.is_plausible_recording_date(r["recording_date"])]
+           and not artist.is_plausible_recording_date(r["recording_date"])]
     report(HIGH, "dates outside Coltrane's life", len(bad),
            "recorded 1945-1967 only",
            [f"{r['recording_date']}  {r['path'][:70]}" for r in bad])
@@ -55,7 +57,7 @@ def main():
     for r in rel:
         if r["date_source"] != "tag" or not r["recording_date"]:
             continue
-        iso, prec = coltrane.parse_recording_date(r["path"])
+        iso, prec = artist.parse_recording_date(r["path"])
         if iso and iso[:4] != r["recording_date"][:4]:
             conflict.append(f"tag={r['recording_date']} folder={iso}  "
                             f"{r['path'][:60]}")
@@ -117,7 +119,7 @@ def main():
     for r in rel:
         if not r["recording_date"] or not r.get("personnel"):
             continue
-        lu = coltrane.lineup_for(r["recording_date"])
+        lu = artist.lineup_for(r["recording_date"])
         if not lu:
             continue
         band = {mm["name"] for mm in lu["members"]}

@@ -99,14 +99,21 @@ def out_dir(cfg):
     return os.path.abspath(cfg.get("output") or "output")
 
 
+def artist_slug(cfg):
+    """The profile this project uses. Names its manifest and its browser."""
+    return (os.environ.get("CRATEDIGGER_ARTIST")
+            or cfg.get("artist") or "coltrane")
+
+
 def browser_path(cfg):
-    name = ("coltrane-browser.html" if cfg.get("mode") == "artist"
+    name = (artist_slug(cfg) + "-browser.html" if cfg.get("mode") == "artist"
             else "library-browser.html")
     return os.path.join(out_dir(cfg), name)
 
 
 def manifest_path(cfg):
-    name = "coltrane.json" if cfg.get("mode") == "artist" else "library.json"
+    name = (artist_slug(cfg) + ".json" if cfg.get("mode") == "artist"
+            else "library.json")
     return os.path.join(out_dir(cfg), name)
 
 
@@ -132,8 +139,20 @@ def run(script, args, label=None, allow=()):
     if label:
         print(f"\n=== {label} ===", flush=True)
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
-    if os.environ.get("CRATEDIGGER_ARTIST"):
-        env["CRATEDIGGER_ARTIST"] = os.environ["CRATEDIGGER_ARTIST"]
+    # Which artist profile the stage should load. An explicit environment
+    # variable wins; otherwise the configured project supplies it. Forwarding
+    # only the environment meant `init --artist "Bill Evans"` wrote the slug
+    # to the config and no stage ever saw it -- every run silently used the
+    # default profile, which is what made artist mode a fork in practice.
+    cfg = load_config(required=False)
+    artist = (os.environ.get("CRATEDIGGER_ARTIST") or cfg.get("artist"))
+    if artist:
+        env["CRATEDIGGER_ARTIST"] = artist
+    # Several stages have no --out flag and used to guess the output directory
+    # as <package>/output-coltrane, which is wrong for every project but the
+    # original one. Told rather than guessed.
+    if cfg.get("output"):
+        env["CRATEDIGGER_OUTPUT"] = out_dir(cfg)
     t0 = time.time()
     proc = subprocess.run([sys.executable, os.path.join(HERE, script)] + args,
                           env=env)
@@ -388,7 +407,7 @@ def cmd_build(args):
     if not os.path.exists(raw):
         sys.exit(f"no probe yet -- run:  {PROG} scan")
     if cfg.get("mode") == "artist":
-        run("coltrane_build.py", ["--raw", raw, "--out", out,
+        run("artist_build.py", ["--raw", raw, "--out", out,
                                   "--root", cfg["library"]], "deriving model")
     else:
         run("build.py", ["--raw", raw, "--out", out,
@@ -402,7 +421,7 @@ def cmd_views(args):
     if not os.path.exists(man):
         sys.exit(f"no manifest yet -- run:  {PROG} build")
     if cfg.get("mode") == "artist":
-        run("coltrane_views.py", ["--manifest", man,
+        run("artist_views.py", ["--manifest", man,
                                   "--out", os.path.join(out, "views"),
                                   "--root", cfg["library"]], "generating views")
     else:
@@ -417,8 +436,8 @@ def cmd_browse(args):
     if not os.path.exists(man):
         sys.exit(f"no manifest yet -- run:  {PROG} build")
     if cfg.get("mode") == "artist":
-        html = os.path.join(out, "coltrane-browser.html")
-        run("coltrane_app.py", ["--manifest", man, "--out", html,
+        html = browser_path(cfg)
+        run("artist_app.py", ["--manifest", man, "--out", html,
                                 "--root", cfg["library"]], "building browser")
     else:
         html = os.path.join(out, "library-browser.html")
@@ -526,7 +545,7 @@ def cmd_audit(args):
     man = manifest_path(cfg)
     if not os.path.exists(man):
         sys.exit(f"no manifest yet -- run:  {PROG} build")
-    run("coltrane_audit.py", ["--manifest", man, "--root", cfg["library"]])
+    run("artist_audit.py", ["--manifest", man, "--root", cfg["library"]])
 
 
 def cmd_enrich(args):
@@ -540,7 +559,7 @@ def cmd_enrich(args):
         # The two reconcilers validate differently because the libraries give
         # different signals: an artist archive has titles worth overlapping,
         # a mixed library has durations and little else. See docs/toolkit.md.
-        script = "coltrane_mb.py" if artist_mode else "general_mb.py"
+        script = "artist_mb.py" if artist_mode else "general_mb.py"
         run(script, ["--manifest", man, "--limit", str(args.limit)],
             "MusicBrainz")
         run(script, ["--manifest", man, "--report"], "MB report")
@@ -551,7 +570,7 @@ def cmd_enrich(args):
             run("coltrane_wild.py", ["--fetch"], "David Wild")
             run("coltrane_wild.py", ["--tracks"], "Wild track proposals")
     if src == "all" and artist_mode and cfg.get("artist") == "coltrane":
-        run("coltrane_consensus.py", [], "three-way consensus")
+        run("artist_consensus.py", [], "three-way consensus")
     print("\nNothing was applied. Review the CSVs in the output directory,")
     print("or adjudicate in the browser's Reconcile mode.")
 
@@ -606,8 +625,7 @@ ARTIFACTS = [
     ("raw_probe.jsonl", "every file's tags and audio properties. The "
                         "expensive artifact -- keep it and rebuilds take "
                         "seconds"),
-    ("coltrane.json", "the manifest: sessions, tunes, releases, tracks"),
-    ("library.json", "the manifest (general mode)"),
+    ("{manifest}", "the manifest: sessions, tunes, releases, tracks"),
     ("chronology.csv", "releases in recording-date order -- the spine, as a "
                        "spreadsheet"),
     ("sessions.csv", "one row per session: date, venue, lineup, tunes"),
@@ -624,9 +642,15 @@ ARTIFACTS = [
     ("date_consensus.csv", "three-way verdicts: adopt / contested / "
                            "confirmed / unsourced"),
     ("wild_track_proposals.csv", "per-track session candidates"),
-    ("coltrane-browser.html", "the interactive browser -- open from disk"),
-    ("library-browser.html", "the interactive browser -- open from disk"),
+    ("{browser}", "the interactive browser -- open from disk"),
 ]
+
+
+def resolve(names, cfg):
+    """Substitute the project's own manifest and browser filenames."""
+    sub = {"{manifest}": os.path.basename(manifest_path(cfg)),
+           "{browser}": os.path.basename(browser_path(cfg))}
+    return [sub.get(n, n) for n in names]
 
 
 def cmd_results(args):
@@ -636,7 +660,8 @@ def cmd_results(args):
         sys.exit(f"nothing built yet in %s\n  {PROG} all" % out)
     print("output: %s\n" % out)
     found = 0
-    for name, why in ARTIFACTS:
+    names = resolve([n for n, _w in ARTIFACTS], cfg)
+    for name, why in zip(names, [w for _n, w in ARTIFACTS]):
         path = os.path.join(out, name)
         if os.path.exists(path):
             found += 1
@@ -655,9 +680,8 @@ def cmd_results(args):
     if not found:
         print("  (empty)")
         return
-    browser = next((os.path.join(out, n) for n in
-                    ("coltrane-browser.html", "library-browser.html")
-                    if os.path.exists(os.path.join(out, n))), None)
+    bpath = browser_path(cfg)
+    browser = bpath if os.path.exists(bpath) else None
     if browser:
         print("\nStart here:  %s" % browser)
         print("  open it from disk -- no server needed")
@@ -667,18 +691,19 @@ def cmd_results(args):
 
 # ------------------------------------------------------------------ clean
 
-def _clean_plan(out, what):
+def _clean_plan(out, what, cfg=None):
     """(label, path) pairs to remove. Never music, never vocab."""
     groups = {
         "views": [("views", os.path.join(out, "views"))],
         "browser": [("browser", os.path.join(out, n)) for n in
-                    ("coltrane-browser.html", "library-browser.html")],
+                    resolve(["{browser}"], cfg or {})],
         "reports": [("report", os.path.join(out, n)) for n in (
             "mb_conflicts.csv", "wild_reconciliation.csv",
             "date_consensus.csv", "wild_track_proposals.csv",
             "wild_track_proposals.json")],
         "manifest": [("manifest", os.path.join(out, n)) for n in (
-            "coltrane.json", "library.json", "chronology.csv", "sessions.csv",
+            resolve(["{manifest}"], cfg or {})[0],
+            "chronology.csv", "sessions.csv",
             "tunes.csv", "tracks.csv", "library.csv", "works.csv",
             "duplicates.csv", "projection_flat.csv")],
         "probe": [("probe", os.path.join(out, "raw_probe.jsonl"))],
@@ -716,7 +741,7 @@ def _size_of(path):
 def cmd_clean(args):
     cfg = load_config()
     out = out_dir(cfg)
-    plan = _clean_plan(out, args.what)
+    plan = _clean_plan(out, args.what, cfg)
     if not plan:
         print("nothing to remove for '%s' in %s" % (args.what, out))
         return

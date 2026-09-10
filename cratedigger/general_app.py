@@ -81,8 +81,14 @@ def main():
 
     data = compact(man)
     data["root"] = os.path.abspath(args.root).replace("\\", "/")
-    name = args.title or os.path.basename(os.path.abspath(args.root)) or "Library"
+    base = os.path.basename(os.path.abspath(args.root)) or "library"
+    name = args.title or base or "Library"
+    # Namespaces the browser's localStorage decisions and its download names.
+    # Keyed on the library root rather than the title, so retitling a library
+    # does not orphan the decisions already made against it.
+    slug = "".join(c.lower() if c.isalnum() else "-" for c in base)
     data.update({
+        "ns": "library-" + "-".join(p for p in slug.split("-") if p),
         "title": "%s — cratedigger" % name,
         "heading": name,
         "subheading": "library browser",

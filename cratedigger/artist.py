@@ -1,4 +1,4 @@
-"""Coltrane-specific domain layer: dates, sessions, eras, provenance.
+"""Single-artist domain layer: dates, sessions, eras, provenance.
 
 The generic model in build.py is composition-centric, which is right for
 classical and wrong for a jazz archive. The organizing unit here is the
@@ -31,13 +31,42 @@ ARTISTS_DIR = os.path.join(VOCAB_DIR, "artists")
 ARTIST_SLUG = os.environ.get("CRATEDIGGER_ARTIST", "coltrane")
 
 
+_SHAPES = {"eras": ("from", "name"), "venues": ("match", "venue"),
+           "cities": ("match", "city")}
+
+
+def _check_profile(path, prof):
+    """Say what is wrong with a profile rather than failing on use.
+
+    A profile is the whole interface for adding an artist, so a plausible
+    but wrong shape -- `[["1959-01-01", "Trio"]]` instead of
+    `[{"from": ..., "name": ...}]` -- has to name itself here. It used to
+    surface as a TypeError from a module-level list comprehension, which
+    tells the author nothing about the file they actually got wrong.
+    """
+    for key, fields in _SHAPES.items():
+        for i, entry in enumerate(prof.get(key) or []):
+            if not isinstance(entry, dict):
+                raise SystemExit(
+                    "%s: %s[%d] should be an object with keys %s, got %r\n"
+                    "  see vocab/artists/coltrane.json for a worked example"
+                    % (path, key, i, " and ".join(fields), entry))
+            missing = [f for f in fields if f not in entry]
+            if missing:
+                raise SystemExit(
+                    "%s: %s[%d] is missing %s\n"
+                    "  see vocab/artists/coltrane.json for a worked example"
+                    % (path, key, i, " and ".join(missing)))
+    return prof
+
+
 def _load_profile(slug=None):
     path = os.path.join(ARTISTS_DIR, (slug or ARTIST_SLUG) + ".json")
     if not os.path.exists(path):
         return {}
     try:
         with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+            return _check_profile(path, json.load(fh))
     except (OSError, json.JSONDecodeError):
         return {}
 
@@ -45,7 +74,7 @@ def _load_profile(slug=None):
 PROFILE = _load_profile()
 ARTIST_NAME = PROFILE.get("name", "John Coltrane")
 SESSIONS_FILE = os.path.join(
-    VOCAB_DIR, PROFILE.get("sessions_file", "coltrane_sessions.json"))
+    VOCAB_DIR, PROFILE.get("sessions_file", ARTIST_SLUG + "_sessions.json"))
 
 MONTHS = {
     "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
@@ -393,8 +422,15 @@ def lookup_session(text, sessions=None):
 
 # ------------------------------------------------------------------ role
 
-_LEADER_HINT = re.compile(r"\bjohn\s+coltrane\b|\bcoltrane\b", re.I)
-# Names that, when they lead the folder title, mean Coltrane is a sideman.
+# The artist's own name as folder-title tokens, from the profile. The surname
+# alone is what actually discriminates -- rips name "Coltrane" far more often
+# than "John Coltrane" -- so it is matched on its own as well as in full.
+_LEADER_FULL = _flat(ARTIST_NAME)
+_LEADER_KEY = ([p for p in _LEADER_FULL.split() if len(p) > 2]
+               or [_LEADER_FULL])[-1]
+_LEADER_HINT = re.compile(r"\b%s\b|\b%s\b" % (re.escape(_LEADER_FULL),
+                                              re.escape(_LEADER_KEY)), re.I)
+# Names that, when they lead the folder title, mean the artist is a sideman.
 _OTHER_LEADERS = (PROFILE["other_leaders"] if PROFILE else [
     "miles davis", "thelonious monk", "cannonball adderley", "tadd dameron",
     "hank mobley", "art taylor", "kenny burrell", "milt jackson",
@@ -408,7 +444,7 @@ _OTHER_LEADERS = (PROFILE["other_leaders"] if PROFILE else [
 
 
 def classify_role(path, album_artist=None):
-    """leader | co-leader | sideman -- Coltrane's role on this release."""
+    """leader | co-leader | sideman -- the artist's role on this release."""
     leaf = _flat(path.split("/")[-1])
     text = _flat(path) + " " + _flat(album_artist or "")
     others = [n for n in _OTHER_LEADERS if n in text]
@@ -419,7 +455,7 @@ def classify_role(path, album_artist=None):
     if not has_trane:
         return "sideman"
     # both present: whoever is named first in the leaf title leads
-    pos_trane = leaf.find("coltrane")
+    pos_trane = leaf.find(_LEADER_KEY)
     pos_other = min((leaf.find(n) for n in others if n in leaf), default=-1)
     if pos_other == -1:
         return "leader"
@@ -433,7 +469,8 @@ def classify_role(path, album_artist=None):
 # -------------------------------------------------------------- personnel
 
 PERSONNEL_FILE = os.path.join(
-    VOCAB_DIR, PROFILE.get("personnel_file", "coltrane_personnel.json"))
+    VOCAB_DIR, PROFILE.get("personnel_file",
+                           ARTIST_SLUG + "_personnel.json"))
 
 
 def load_personnel(path=PERSONNEL_FILE):
@@ -565,7 +602,7 @@ _TAKE = re.compile(
 def extract_take(title):
     """'2' | 'alt' | None.
 
-    The single source of truth for take detection. coltrane_build.py used to
+    The single source of truth for take detection. artist_build.py used to
     re-derive this with a weaker pattern, so '(Alternate Take)' was stripped
     from the title without ever being recorded as a take.
     """

@@ -34,6 +34,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # somewhere writable without touching the install.
 VOCAB = (os.environ.get("CRATEDIGGER_VOCAB")
          or os.path.join(HERE, "vocab"))
+SLUG = os.environ.get("CRATEDIGGER_ARTIST", "coltrane")
+OUT = (os.environ.get("CRATEDIGGER_OUTPUT")
+       or os.path.join(HERE, "output-" + SLUG))
 OUT_JSON = os.path.join(VOCAB, "coltrane_wild_sessions.json")
 BASE = "http://www.wildmusic-jazz.com/"
 UA = "Mozilla/5.0 (compatible; personal-library-cataloging/1.0)"
@@ -359,7 +362,7 @@ def report(manifest_path):
         })
     agree, differ, absent = confirmed, corrected, nomatch
 
-    out = os.path.join(HERE, "output-coltrane", "wild_reconciliation.csv")
+    out = os.path.join(OUT, "wild_reconciliation.csv")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8-sig", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
@@ -440,7 +443,7 @@ def tracks(manifest_path):
             "path": t.get("path", ""),
         })
 
-    out = os.path.join(HERE, "output-coltrane", "wild_track_proposals.csv")
+    out = os.path.join(OUT, "wild_track_proposals.csv")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8-sig", newline="") as fh:
         w_ = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
@@ -465,7 +468,7 @@ def tracks(manifest_path):
                 "url": c.get("source_url"),
             } for c in sorted(cands, key=lambda x: x["date"])],
         }
-    jout = os.path.join(HERE, "output-coltrane", "wild_track_proposals.json")
+    jout = os.path.join(OUT, "wild_track_proposals.json")
     with open(jout, "w", encoding="utf-8") as fh:
         json.dump({"_source": "David Wild discography, web edition",
                    "tracks": jrows}, fh, ensure_ascii=False)
@@ -489,7 +492,8 @@ def main():
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--tracks", action="store_true",
                     help="propose a Wild session per track")
-    ap.add_argument("--manifest", default="output-coltrane/coltrane.json")
+    ap.add_argument("--manifest",
+                    default="output-%s/%s.json" % (SLUG, SLUG))
     args = ap.parse_args()
     if args.fetch:
         fetch_all()

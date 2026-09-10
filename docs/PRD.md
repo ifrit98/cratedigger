@@ -89,7 +89,7 @@ Load-bearing, not decorative — several have already caught real bugs.
 | **Artist path** | complete: session model, 11 view splines, browser with reconciliation, audit at 0 HIGH, reconciled against David Wild and MusicBrainz |
 | **General path** | model and playlists work; **no browser**, no reconciliation, no duplicate UI |
 | **Scale proven** | 3,398 tracks end to end; 90,159 walked and playlisted via the fast path |
-| **Tests** | 130 cases, 5 suites: dates, sessions, credits, incremental scan, portability |
+| **Tests** | 203 cases, 9 suites: dates, sessions, credits, incremental scan, portability, tags, export, fingerprint, artist profile |
 | **Docs** | 9 documents, ~1,900 lines |
 
 Measured on the reference archive of 3,398 tracks:
@@ -416,7 +416,7 @@ and official. Section 10 reordered these on provenance rather than on appeal:
 4. **Consumer app. Ruled out**, not merely least realistic. Loses to Roon on
    ecosystem, and section 2 already says this is not who the tool is for.
 
-**4.0 Artist mode as a profile, not a fork**
+**4.0 Artist mode as a profile, not a fork — DONE**
 
 Everything artist-specific is already data — `coltrane.py` loads
 `vocab/artists/<slug>.json`, `artists --create` writes one, and both browsers
@@ -450,6 +450,44 @@ settles that the tier stays a specialism. This is about how it is *selected*.
 profile added; the Coltrane browser payload hashes identically before and
 after (the same guarantee 1.3 made); two archives open in one browser without
 sharing decisions; and `doctor` reports correctly for a non-Coltrane project.
+
+**All four met, on 10 Sep 2026.** A Bill Evans archive — a real library of
+eight FLACs, a profile, nothing else — went scan → build → browser and came
+out with `bill-evans.json`, `bill-evans-browser.html`, its own eras from its
+own profile, and the Miles Davis folder correctly classified as a sideman
+date. No package file was edited between that run and the Coltrane one. The
+Coltrane manifest rebuilt **byte-identical** across 3,398 tracks, 546
+releases and 115 sessions, and the browser payload hash held at
+`57be0f02909e64ad`.
+
+The scoping was right about the leak and wrong about the cause. The bigger
+defect was in `cli.py`: `run()` forwarded `CRATEDIGGER_ARTIST` only if it was
+*already* in the environment, so `init --artist "Bill Evans"` wrote the slug
+to the config and **no stage ever saw it**. Every run silently loaded the
+default profile. That, not the naming, is what made artist mode a fork in
+practice — the profile mechanism had been built and then never connected.
+
+Four more things surfaced only by running it:
+
+- **Stages guessed their output directory** as `<package>/output-coltrane`,
+  which is wrong for every project but the original. `CRATEDIGGER_OUTPUT` is
+  now passed, the way `CRATEDIGGER_VOCAB` already was.
+- **`artist_decisions` would have rejected a second artist's own export.** It
+  required the schema to start with `coltrane-date-decisions`, and the
+  browser now namespaces that string on the slug.
+- **A malformed profile failed as a `TypeError`** from a module-level list
+  comprehension. The profile is the entire interface for adding an artist, so
+  it now names the file, the key, the index and what was expected.
+- **The payload baseline had gone stale without anyone noticing** — it still
+  held the 25 Aug hash while the 30 Aug apply run had legitimately moved the
+  manifest. A hand-run procedure is not a guarantee, so the portable half of
+  it is now `tests/test_artist_profile`, which runs in CI.
+
+One field changed on purpose: the artist manifest's `schema` was
+`coltrane-session-archive/1.0` and is now `artist-session-archive/1.0`. It
+names the format, the way `build.py` says `faceted-music-library`; a Bill
+Evans manifest declaring itself a Coltrane archive is the exact smell this
+phase removed. Nothing reads the field.
 
 ---
 

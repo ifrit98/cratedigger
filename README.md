@@ -215,7 +215,7 @@ differ), `contested` (the sources disagree), `confirmed`, `unsourced`.
 Adjudicate in the browser's **Reconcile dates** mode, then apply:
 
 ```bash
-python coltrane_decisions.py --in ~/Downloads/coltrane-date-decisions.json
+python artist_decisions.py --in ~/Downloads/coltrane-date-decisions.json
 cratedigger build
 ```
 
@@ -251,15 +251,15 @@ cratedigger_ui.py       the local control panel served by `serve`
 doctor.py               environment check -- run first
 scan.py                 shared: ffprobe every file -> raw_probe.jsonl
 
-coltrane.py             domain layer: dates, eras, personnel, tunes, provenance
-coltrane_build.py       -> coltrane.json + chronology/sessions/tunes/tracks CSV
-coltrane_views.py       -> 1,113 .m3u8 playlists across 11 splines
-coltrane_app.py         -> the interactive browser, one HTML file
-coltrane_audit.py       adversarial data checks
+artist.py                domain layer: dates, eras, personnel, tunes, provenance
+artist_build.py       -> coltrane.json + chronology/sessions/tunes/tracks CSV
+artist_views.py       -> 1,113 .m3u8 playlists across 11 splines
+artist_app.py         -> the interactive browser, one HTML file
+artist_audit.py       adversarial data checks
 coltrane_wild.py        mine + reconcile David Wild's discography
-coltrane_mb.py          mine + reconcile MusicBrainz
-coltrane_consensus.py   grade agreement between the sources
-coltrane_decisions.py   apply browser decisions as date overrides
+artist_mb.py          mine + reconcile MusicBrainz
+artist_consensus.py   grade agreement between the sources
+artist_decisions.py   apply browser decisions as date overrides
 
 build.py views.py       general pipeline (composition-centric)
 organize.py             general pipeline runner

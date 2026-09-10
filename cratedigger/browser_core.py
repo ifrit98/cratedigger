@@ -114,7 +114,9 @@ footer audio{height:32px;flex:1;min-width:120px}
 
 APP_HTML = r"""
 <header>
-  <h1>John Coltrane <span>archive browser</span></h1>
+  <!-- Replaced from DATA.heading on render; neutral so a library browser
+       does not flash somebody else's name before the script runs. -->
+  <h1>cratedigger <span></span></h1>
   <div class="counts" id="counts"></div>
 </header>
 <main>
@@ -321,7 +323,12 @@ function renderTunes(rows){
 // ---------------------------------------------------------------- reconcile
 const PROP = DATA.proposals || {};
 const WSESS = DATA.wild_sessions || [];
-const DEC_KEY = 'coltrane.decisions.v1';
+// Namespace every per-collection artifact on the payload's own slug. This
+// was the literal string 'coltrane', in the *shared* core, which meant two
+// artist archives opened on one machine wrote to the same localStorage key
+// and silently overwrote each other's adjudications.
+const NS = DATA.ns || 'cratedigger';
+const DEC_KEY = NS + '.decisions.v1';
 let decisions = {};
 try { decisions = JSON.parse(localStorage.getItem(DEC_KEY) || '{}'); }
 catch(e){ decisions = {}; }
@@ -432,7 +439,7 @@ function acceptAllUnique(){
 }
 
 function exportDecisions(){
-  const out={_schema:'coltrane-date-decisions/1',
+  const out={_schema:NS+'-date-decisions/1',
              _generated:new Date().toISOString().slice(0,10),
              _note:'Per-track date decisions made in the browser. '+
                    'accept => use the Wild session date; keep => leave the '+
@@ -451,7 +458,7 @@ function exportDecisions(){
   const blob=new Blob([JSON.stringify(out,null,1)],{type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download='coltrane-date-decisions.json';
+  a.download=NS+'-date-decisions.json';
   document.body.appendChild(a); a.click(); a.remove();
 }
 
@@ -502,7 +509,7 @@ function play(r){
 
 function exportM3U(){
   const rows=filtered();
-  let out='#EXTM3U\n#PLAYLIST:Coltrane selection\n';
+  let out='#EXTM3U\n#PLAYLIST:'+(DATA.heading||'cratedigger')+' selection\n';
   for(const r of rows){
     out+=`#EXTINF:${r[C.dur]||-1},${r[C.date]||''} - ${r[C.tune]}\n`;
     out+=(ROOT+'/'+r[C.path]).replace(/\//g,'\\')+'\n';
@@ -510,7 +517,7 @@ function exportM3U(){
   const blob=new Blob([out],{type:'audio/x-mpegurl'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download='coltrane-selection.m3u8';
+  a.download=NS+'-selection.m3u8';
   document.body.appendChild(a); a.click(); a.remove();
 }
 

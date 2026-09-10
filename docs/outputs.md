@@ -59,7 +59,7 @@ encoding right.
 browser's Reconcile mode, then:
 
 ```bash
-python coltrane_decisions.py --in ~/Downloads/coltrane-date-decisions.json
+python artist_decisions.py --in ~/Downloads/coltrane-date-decisions.json
 ```
 
 ## Playlists

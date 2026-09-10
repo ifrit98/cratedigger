@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 os.pardir, "cratedigger"))
-import coltrane  # noqa: E402
+import artist  # noqa: E402
 
 # (folder path, expected album title from the discography, or None)
 LOOKUP = [
@@ -80,7 +80,7 @@ def main():
     fails = []
 
     for path, want in LOOKUP:
-        e = coltrane.lookup_session(path)
+        e = artist.lookup_session(path)
         got = e["title"] if e else None
         ok = got == want
         if not ok:
@@ -89,7 +89,7 @@ def main():
               % ("PASS" if ok else "FAIL", path[-46:], got))
 
     for iso, want in LINEUP:
-        lu = coltrane.lineup_for(iso)
+        lu = artist.lineup_for(iso)
         got = lu["name"] if lu else None
         ok = got == want
         if not ok:
@@ -98,7 +98,7 @@ def main():
               % ("PASS" if ok else "FAIL", str(iso), got))
 
     for text, want in MUSICIANS:
-        got = coltrane.extract_musicians(text)
+        got = artist.extract_musicians(text)
         ok = got == want
         if not ok:
             fails.append(("musicians", text, want, got))
@@ -106,8 +106,8 @@ def main():
               % ("PASS" if ok else "FAIL", text[-46:], got))
 
     for raw, tune, take in TUNES:
-        got_tune, _key = coltrane.normalize_tune(raw)
-        got_take = coltrane.extract_take(raw)
+        got_tune, _key = artist.normalize_tune(raw)
+        got_take = artist.extract_take(raw)
         ok = got_tune == tune and got_take == take
         if not ok:
             fails.append(("tune", raw, (tune, take), (got_tune, got_take)))
@@ -117,7 +117,7 @@ def main():
     # --- named personnel win outright over the date's band.
     # Merging the two gave 'The Cats' Monk's rhythm section, purely because
     # it falls inside the Five Spot residency window.
-    people, _lu, _id, src = coltrane.personnel_for(
+    people, _lu, _id, src = artist.personnel_for(
         "16/1957 - The Cats (Tommy Flanagan, Kenny Burrell)", None, None,
         "1957-04-18")
     ok = src == "named" and "Thelonious Monk" not in people
@@ -127,7 +127,7 @@ def main():
           % ("PASS" if ok else "FAIL", src))
 
     # --- an empty profile list must not fall back to another artist's data
-    empty = coltrane._load_profile("__does_not_exist__")
+    empty = artist._load_profile("__does_not_exist__")
     ok = empty == {}
     if not ok:
         fails.append(("profile", "missing", {}, empty))

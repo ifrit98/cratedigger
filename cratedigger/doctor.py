@@ -17,6 +17,34 @@ AUDIO_EXT = {".flac", ".mp3", ".dsf", ".dff", ".aif", ".aiff", ".aifc",
              ".wav", ".wv", ".ape", ".m4a", ".ogg", ".opus", ".alac"}
 SKIP = {"System Volume Information", "$RECYCLE.BIN", "_library", "_playlists"}
 OK, WARN, FAIL = "  ok  ", " warn ", " FAIL "
+VOCAB = os.environ.get("CRATEDIGGER_VOCAB") or os.path.join(HERE, "vocab")
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {} if default is None else default
+
+
+def project():
+    """The configured project, or empty if there is not one here yet.
+
+    doctor runs before anything works, so it reads the config itself rather
+    than importing the CLI. Everything below is reported for the *configured*
+    project -- it used to be hardcoded to the original Coltrane archive and
+    would report "no manifest yet" at a perfectly healthy library.
+    """
+    cfg = read_json(os.path.join(os.getcwd(), "cratedigger.json"))
+    if not cfg:
+        cfg = read_json(os.path.join(HERE, "cratedigger.json"))
+    slug = os.environ.get("CRATEDIGGER_ARTIST") or cfg.get("artist")
+    artist_mode = cfg.get("mode", "artist") == "artist"
+    out = os.path.abspath(cfg.get("output")
+                          or ("output-" + (slug or "coltrane") if artist_mode
+                              else "output"))
+    return cfg, (slug or "coltrane"), artist_mode, out
 
 
 def line(status, label, detail=""):
@@ -52,22 +80,27 @@ def check_ffprobe():
 
 
 def check_scripts():
-    need = ["scan.py", "coltrane.py", "coltrane_build.py", "coltrane_views.py",
-            "coltrane_app.py", "coltrane_audit.py"]
+    need = ["scan.py", "artist.py", "artist_build.py", "artist_views.py",
+            "artist_app.py", "artist_audit.py"]
     missing = [f for f in need if not os.path.exists(os.path.join(HERE, f))]
     if missing:
         line(FAIL, "scripts missing", ", ".join(missing))
         return False
-    line(OK, "Coltrane toolchain complete", f"{len(need)} scripts")
+    line(OK, "artist toolchain complete", f"{len(need)} scripts")
     return True
 
 
 def check_vocab():
+    """The discography and personnel files the *active profile* names."""
+    _cfg, slug, _artist_mode, _out = project()
+    prof = read_json(os.path.join(VOCAB, "artists", slug + ".json"))
     ok = True
     for fname, label, key in (
-            ("coltrane_sessions.json", "discography", "sessions"),
-            ("coltrane_personnel.json", "personnel", "lineups")):
-        p = os.path.join(HERE, "vocab", fname)
+            (prof.get("sessions_file", slug + "_sessions.json"),
+             "discography", "sessions"),
+            (prof.get("personnel_file", slug + "_personnel.json"),
+             "personnel", "lineups")):
+        p = os.path.join(VOCAB, fname)
         if not os.path.exists(p):
             line(WARN, f"vocab/{fname} missing",
                  "dates or personnel will be far less complete")
@@ -87,10 +120,12 @@ def check_vocab():
 
 
 def check_output():
-    out = os.path.join(HERE, "output-coltrane")
-    man = os.path.join(out, "coltrane.json")
+    _cfg, slug, artist_mode, out = project()
+    man = os.path.join(out, (slug + ".json") if artist_mode
+                       else "library.json")
     if not os.path.exists(man):
-        line(WARN, "no manifest yet", "run scan.py then coltrane_build.py")
+        line(WARN, "no manifest yet",
+             "run:  cratedigger scan  then  cratedigger build")
         return True
     try:
         with open(man, encoding="utf-8") as fh:
@@ -99,12 +134,13 @@ def check_output():
     except Exception as e:  # noqa: BLE001
         line(FAIL, "manifest unreadable", str(e))
         return False
-    b = os.path.join(out, "coltrane-browser.html")
+    b = os.path.join(out, (slug + "-browser.html") if artist_mode
+                     else "library-browser.html")
     if os.path.exists(b):
         line(OK, "browser", f"{os.path.getsize(b)/1024:,.0f} KB -- open it "
                             f"from disk")
     else:
-        line(WARN, "no browser yet", "run coltrane_app.py")
+        line(WARN, "no browser yet", "run:  cratedigger browse")
     return True
 
 

@@ -1,7 +1,7 @@
 """Reconcile the Coltrane discography against MusicBrainz.
 
-    python coltrane_mb.py --manifest output-coltrane/coltrane.json      # fetch
-    python coltrane_mb.py --report                                      # compare
+    python artist_mb.py --manifest output-coltrane/coltrane.json      # fetch
+    python artist_mb.py --report                                      # compare
 
 Fetches session-level data -- recording date, studio, and per-musician
 credits -- from MusicBrainz relationships, which is where jazz session data
@@ -35,12 +35,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # somewhere writable without touching the install.
 VOCAB = (os.environ.get("CRATEDIGGER_VOCAB")
          or os.path.join(HERE, "vocab"))
-CACHE = os.path.join(VOCAB, "coltrane_mb_cache.json")
-FINDINGS = os.path.join(VOCAB, "coltrane_mb_sessions.json")
+SLUG = os.environ.get("CRATEDIGGER_ARTIST", "coltrane")
+OUT = (os.environ.get("CRATEDIGGER_OUTPUT")
+       or os.path.join(HERE, "output-" + SLUG))
+# Per-artist, so a second archive builds its own cache instead of reading
+# answers about somebody else. For the original project the slug is
+# "coltrane" and these are the same filenames as before.
+CACHE = os.path.join(VOCAB, SLUG + "_mb_cache.json")
+FINDINGS = os.path.join(VOCAB, SLUG + "_mb_sessions.json")
 # The artist comes from the active profile, so this reconciler serves any
 # archive. It falls back to Coltrane only when no profile is loaded.
 try:
-    import coltrane as _artist
+    import artist as _artist
     ARTIST_MBID = (_artist.PROFILE.get("musicbrainz_mbid")
                    or "b625448e-bf4a-41c3-a421-72ad46cdb831")
     ARTIST_NAME = _artist.ARTIST_NAME
@@ -256,10 +262,10 @@ def report(manifest_path):
     if not cache:
         sys.exit("no cache yet -- run without --report first")
     try:
-        import coltrane as _a
+        import artist as _a
         sess_file = _a.SESSIONS_FILE
     except Exception:  # noqa: BLE001
-        sess_file = os.path.join(VOCAB, "coltrane_sessions.json")
+        sess_file = os.path.join(VOCAB, SLUG + "_sessions.json")
     ours = {e["title"]: e for e in
             load_json(sess_file, {"sessions": []})["sessions"]}
     man = load_json(manifest_path, {})
@@ -309,12 +315,12 @@ def report(manifest_path):
     with open(FINDINGS, "w", encoding="utf-8") as fh:
         json.dump({"_comment": "Validated MusicBrainz session data. Each entry "
                                "cites an MBID and fetch date. Advisory: "
-                               "coltrane_build.py reads this only where it "
+                               "artist_build.py reads this only where it "
                                "raises precision, and never silently "
                                "overrides a hand-curated entry.",
                    "sessions": sessions_out}, fh, ensure_ascii=False, indent=1)
 
-    out = os.path.join(HERE, "output-coltrane", "mb_conflicts.csv")
+    out = os.path.join(OUT, "mb_conflicts.csv")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8-sig", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()) if rows else
@@ -340,7 +346,8 @@ def main():
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--manifest", default="output-coltrane/coltrane.json")
+    ap.add_argument("--manifest",
+                    default="output-%s/%s.json" % (SLUG, SLUG))
     ap.add_argument("--limit", type=int, default=400)
     ap.add_argument("--only", default=None, help="substring filter, for testing")
     ap.add_argument("--report", action="store_true")

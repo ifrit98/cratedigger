@@ -129,7 +129,7 @@ cratedigger enrich --source all
 Then open the browser, switch to **Reconcile dates**, adjudicate, Export, and:
 
 ```bash
-python coltrane_decisions.py --in ~/Downloads/coltrane-date-decisions.json
+python artist_decisions.py --in ~/Downloads/coltrane-date-decisions.json
 cratedigger build
 ```
 
@@ -191,9 +191,9 @@ experiments:
 
 ```bash
 python scan.py --root "D:\Coltrane" --out out/raw_probe.jsonl --workers 16
-python coltrane_build.py --raw out/raw_probe.jsonl --out out --root "D:\Coltrane"
-python coltrane_views.py --manifest out/coltrane.json --out out/views --root "D:\Coltrane"
-python coltrane_app.py --manifest out/coltrane.json --out out/browser.html --root "D:\Coltrane"
+python artist_build.py --raw out/raw_probe.jsonl --out out --root "D:\Coltrane"
+python artist_views.py --manifest out/coltrane.json --out out/views --root "D:\Coltrane"
+python artist_app.py --manifest out/coltrane.json --out out/browser.html --root "D:\Coltrane"
 ```
 
 Each takes `--help`. [toolkit.md](toolkit.md) documents the general

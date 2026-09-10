@@ -1,6 +1,6 @@
 """Build the Coltrane session manifest from a raw probe.
 
-    python coltrane_build.py --raw output-coltrane/raw_probe.jsonl \\
+    python artist_build.py --raw output-coltrane/raw_probe.jsonl \\
                              --out output-coltrane --root "D:\\Coltrane"
 
 The organizing unit is the **session** -- a date, a place, a band -- not the
@@ -20,7 +20,7 @@ import sys
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coltrane  # noqa: E402
+import artist  # noqa: E402
 
 AUDIO_JUNK = re.compile(r"^\._")
 
@@ -66,30 +66,30 @@ def resolve_date(folder, tags, sessions):
     4. the DATE tag, trusted last because on reissues it is the reissue year
     """
     leaf = folder.split("/")[-1]
-    compilation = coltrane.is_compilation(folder)
+    compilation = artist.is_compilation(folder)
 
     def ok(iso, prec, src):
         """Reject anything outside Coltrane's recording life."""
-        if iso and coltrane.is_plausible_recording_date(iso):
+        if iso and artist.is_plausible_recording_date(iso):
             return iso, prec, src
         return None
 
-    for cand in (coltrane.parse_recording_date(leaf),
-                 coltrane.parse_recording_date(folder)):
+    for cand in (artist.parse_recording_date(leaf),
+                 artist.parse_recording_date(folder)):
         iso, prec = cand
         if prec in ("day", "month"):
             got = ok(iso, prec, "folder")
             if got:
                 return got
 
-    entry = coltrane.lookup_session(folder, sessions)
+    entry = artist.lookup_session(folder, sessions)
     if entry and entry.get("recorded"):
         return entry["recorded"], entry.get("precision", "day"), "discography"
 
     # A compilation's year is an issue year, not a session date.
     if not compilation:
-        for iso, prec in (coltrane.parse_recording_date(leaf),
-                          coltrane.parse_recording_date(folder)):
+        for iso, prec in (artist.parse_recording_date(leaf),
+                          artist.parse_recording_date(folder)):
             got = ok(iso, prec, "folder")
             if got:
                 return got
@@ -141,13 +141,13 @@ def main():
     ap.add_argument("--vocab", default=None)
     args = ap.parse_args()
 
-    sessions_tbl = (coltrane.load_sessions(args.vocab) if args.vocab
-                    else coltrane.SESSIONS)
+    sessions_tbl = (artist.load_sessions(args.vocab) if args.vocab
+                    else artist.SESSIONS)
 
     # Human decisions outrank every inferred source.
     overrides = {}
-    ov_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "vocab", "coltrane_date_overrides.json")
+    ov_path = os.path.join(artist.VOCAB_DIR,
+                           artist.ARTIST_SLUG + "_date_overrides.json")
     if os.path.exists(ov_path):
         try:
             with open(ov_path, encoding="utf-8") as fh:
@@ -174,21 +174,23 @@ def main():
 
         iso, prec, src = resolve_date(folder, tag_list[0] if tag_list else {},
                                       sessions_tbl)
-        entry = coltrane.lookup_session(folder, sessions_tbl) or {}
+        entry = artist.lookup_session(folder, sessions_tbl) or {}
 
         provenance = entry.get("provenance") or \
-            coltrane.classify_provenance(folder)
-        authority = coltrane.classify_authority(folder)
-        role = entry.get("leader") or coltrane.classify_role(folder,
+            artist.classify_provenance(folder)
+        authority = artist.classify_authority(folder)
+        role = entry.get("leader") or artist.classify_role(folder,
                                                              album_artist)
-        if role == "coltrane":
+        # The discography table names the leader by slug for its own
+        # artist; that is this archive's subject, so it means "leader".
+        if role == artist.ARTIST_SLUG:
             role = "leader"
-        venue, city, country = coltrane.parse_venue(folder)
+        venue, city, country = artist.parse_venue(folder)
         venue = venue or entry.get("venue")
-        era = coltrane.band_era(iso)
+        era = artist.band_era(iso)
 
         artist_tag = majority([tget(t, "artist") for t in tag_list])
-        personnel, lineup, lineup_id, pers_src = coltrane.personnel_for(
+        personnel, lineup, lineup_id, pers_src = artist.personnel_for(
             folder, album_artist, artist_tag, iso)
 
         tier_top = folder.split("/")[0] if "/" in folder else folder
@@ -205,7 +207,7 @@ def main():
         issue_year = tag_year(tag_list[0] if tag_list else {})
         release = {
             "release_id": rel_id,
-            "is_compilation": coltrane.is_compilation(folder),
+            "is_compilation": artist.is_compilation(folder),
             "issue_year": issue_year,
             "path": folder,
             "folder_name": folder.split("/")[-1],
@@ -242,8 +244,8 @@ def main():
             t = i.get("tags") or {}
             raw_title = tget(t, "title") or os.path.splitext(
                 os.path.basename(i["path"]))[0]
-            tune, tune_key = coltrane.normalize_tune(raw_title)
-            take = coltrane.extract_take(raw_title)
+            tune, tune_key = artist.normalize_tune(raw_title)
+            take = artist.extract_take(raw_title)
             bd = i.get("bits_per_raw_sample") or i.get("bits_per_sample")
             # a per-track decision beats the release-level date
             t_iso, t_prec, t_src = iso, prec, src
@@ -269,7 +271,7 @@ def main():
                 "recording_date": t_iso,
                 "date_precision": t_prec,
                 "date_source": t_src,
-                "era": coltrane.band_era(t_iso),
+                "era": artist.band_era(t_iso),
                 "provenance": provenance,
                 "authority": authority,
                 "role": role,
@@ -340,7 +342,10 @@ def main():
     tune_list.sort(key=lambda x: -x["performance_count"])
 
     manifest = {
-        "schema": "coltrane-session-archive/1.0",
+        # Names the format, not the subject -- the way build.py says
+        # "faceted-music-library". A Bill Evans manifest declaring itself a
+        # coltrane-session-archive is the fork smell this phase removed.
+        "schema": "artist-session-archive/1.0",
         "generated_from": args.root,
         "entity_tiers": ["tune", "performance(track)", "session", "release"],
         "counts": {
@@ -359,7 +364,7 @@ def main():
         "releases": releases,
         "tracks": tracks,
     }
-    with open(os.path.join(args.out, "coltrane.json"), "w",
+    with open(os.path.join(args.out, artist.ARTIST_SLUG + ".json"), "w",
               encoding="utf-8") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=1)
 

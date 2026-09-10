@@ -1,6 +1,6 @@
 """Generate the Coltrane view splines as .m3u8 playlists.
 
-    python coltrane_views.py --manifest output-coltrane/coltrane.json \\
+    python artist_views.py --manifest output-coltrane/coltrane.json \\
                              --out output-coltrane/views --root "D:\\Coltrane"
 
 Splines
@@ -28,7 +28,7 @@ import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coltrane  # noqa: E402
+import artist  # noqa: E402
 
 MAX_NAME = 90
 
@@ -183,7 +183,7 @@ def main():
              distinguish=r.get("archive_tier") or r.get("format_tier"))
 
     # ---------------------------------------------------- by-era
-    era_order = {label: i for i, (_d, label) in enumerate(coltrane.ERAS)}
+    era_order = {label: i for i, (_d, label) in enumerate(artist.ERAS)}
     by_era = defaultdict(list)
     for t in tracks:
         if t.get("era"):
@@ -217,12 +217,12 @@ def main():
         if len(ts) < args.min_personnel_tracks:
             continue
         n_people += 1
-        instr = coltrane.instrument_of(name)
+        instr = artist.instrument_of(name)
         label = f"{name} ({instr})" if instr else name
         emit("by-personnel", f"{len(ts):04d} - {label}", ts, label)
 
     # ---------------------------------------------------- by-lineup
-    lineup_order = {lu["id"]: i for i, lu in enumerate(coltrane.LINEUPS)}
+    lineup_order = {lu["id"]: i for i, lu in enumerate(artist.LINEUPS)}
     by_lineup = defaultdict(list)
     for t in tracks:
         if t.get("lineup_id"):

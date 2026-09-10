@@ -102,7 +102,7 @@ down to about 525 KB, before the reconciliation data is added.
 Regenerate after any rebuild:
 
 ```bash
-python coltrane_app.py --manifest output-coltrane/coltrane.json --out output-coltrane/coltrane-browser.html --root "D:\Coltrane"
+python artist_app.py --manifest output-coltrane/coltrane.json --out output-coltrane/coltrane-browser.html --root "D:\Coltrane"
 ```
 
 ## Ten slices worth starting from
@@ -127,7 +127,7 @@ than a prebuilt playlist — there are too many combinations to enumerate.
 ## Verifying the data
 
 ```bash
-python coltrane_audit.py --manifest output-coltrane/coltrane.json --root "D:\Coltrane"
+python artist_audit.py --manifest output-coltrane/coltrane.json --root "D:\Coltrane"
 ```
 
 Adversarial by design — it looks for what is *wrong*, prints examples so any
@@ -294,7 +294,7 @@ tunes) -- exactly the tier this model calls a session.
 Steps, Soultrane and Lush Life -- the Prestige/Atlantic core -- are therefore
 not covered online. The print 2nd edition has them.
 
-### MusicBrainz (`coltrane_mb.py`)
+### MusicBrainz (`artist_mb.py`)
 
 Session data lives in recording *relationships* (`recorded at` with a begin
 date, plus per-musician `instrument` credits), not in `first-release-date`,
@@ -322,7 +322,7 @@ our tracklist, and session facts are computed from the **overlapping tracks
 only** -- which turns an anthology from a hazard into a useful source, since
 MusicBrainz dates each recording individually.
 
-### Consensus (`coltrane_consensus.py`)
+### Consensus (`artist_consensus.py`)
 
 Grades all 546 releases on where the sources agree:
 
@@ -368,12 +368,12 @@ Nothing touches the manifest until you export and apply.
 ### Closing the loop
 
 ```bash
-python coltrane_decisions.py --in ~/Downloads/coltrane-date-decisions.json
-python coltrane_build.py --raw output-coltrane/raw_probe.jsonl --out output-coltrane --root "D:\Coltrane"
+python artist_decisions.py --in ~/Downloads/coltrane-date-decisions.json
+python artist_build.py --raw output-coltrane/raw_probe.jsonl --out output-coltrane --root "D:\Coltrane"
 ```
 
-`coltrane_decisions.py` writes `vocab/coltrane_date_overrides.json`, which
-`coltrane_build.py` treats as the **highest-precedence source** -- above
+`artist_decisions.py` writes `vocab/coltrane_date_overrides.json`, which
+`artist_build.py` treats as the **highest-precedence source** -- above
 folder names, the discography table and tags -- because it records a human
 decision with a citation. It merges rather than replaces, so adjudication can
 happen in several sittings.
@@ -428,10 +428,10 @@ Assigned from the recording date:
 python scan.py --root "D:\Coltrane" --out output-coltrane/raw_probe.jsonl --workers 16
 ```
 ```bash
-python coltrane_build.py --raw output-coltrane/raw_probe.jsonl --out output-coltrane --root "D:\Coltrane"
+python artist_build.py --raw output-coltrane/raw_probe.jsonl --out output-coltrane --root "D:\Coltrane"
 ```
 ```bash
-python coltrane_views.py --manifest output-coltrane/coltrane.json --out output-coltrane/views --root "D:\Coltrane"
+python artist_views.py --manifest output-coltrane/coltrane.json --out output-coltrane/views --root "D:\Coltrane"
 ```
 
 The scan takes about 5 minutes; build and views are seconds. Re-run build and
@@ -497,4 +497,4 @@ improve the chronology.
   performance, inflated by inconsistent tagging. The 337 with three or more
   versions are the reliable ones, and those are what `by-tune` builds.
 - **No regression suite for the date parser or personnel resolution.**
-  `coltrane_audit.py` covers some of that ground but is not a unit test.
+  `artist_audit.py` covers some of that ground but is not a unit test.

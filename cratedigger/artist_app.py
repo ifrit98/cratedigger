@@ -1,6 +1,6 @@
 """Generate a self-contained interactive browser for the Coltrane archive.
 
-    python coltrane_app.py --manifest output-coltrane/coltrane.json \\
+    python artist_app.py --manifest output-coltrane/coltrane.json \\
                            --out output-coltrane/coltrane-browser.html \\
                            --root "D:\\Coltrane"
 
@@ -17,7 +17,9 @@ import json
 import os
 import sys
 
-from browser_core import write_html
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import artist  # noqa: E402
+from browser_core import write_html  # noqa: E402
 
 
 def compact(manifest):
@@ -120,12 +122,13 @@ def attach_proposals(data, proposals_path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--manifest", default="output-coltrane/coltrane.json")
-    ap.add_argument("--out", default="output-coltrane/coltrane-browser.html")
+    slug = artist.ARTIST_SLUG
+    ap.add_argument("--manifest", default=f"output-{slug}/{slug}.json")
+    ap.add_argument("--out", default=f"output-{slug}/{slug}-browser.html")
     ap.add_argument("--root", required=True,
                     help="archive root the manifest paths are relative to")
     ap.add_argument("--proposals",
-                    default="output-coltrane/wild_track_proposals.json",
+                    default=f"output-{slug}/wild_track_proposals.json",
                     help="Wild per-track session candidates, if present")
     args = ap.parse_args()
 
@@ -134,9 +137,13 @@ def main():
     data = compact(man)
     data["root"] = os.path.abspath(args.root).replace("\\", "/")
     # The browser core is generic; this is what makes it an artist archive.
+    # The name comes from the profile, so a second artist needs a JSON file
+    # rather than an edit here.
+    name = artist.ARTIST_NAME
     data.update({
-        "title": "John Coltrane Archive",
-        "heading": "John Coltrane",
+        "ns": artist.ARTIST_SLUG,
+        "title": f"{name} Archive",
+        "heading": name,
         "subheading": "archive browser",
         "facets": [["era", "Era"], ["lineup", "Lineup"],
                    ["prov", "Recording"], ["auth", "Issue"],

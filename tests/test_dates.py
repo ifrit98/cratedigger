@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 os.pardir, "cratedigger"))
-import coltrane  # noqa: E402
+import artist  # noqa: E402
 
 # (text, expected_iso_or_None, expected_precision_or_None)
 PARSE = [
@@ -80,7 +80,7 @@ def main():
     fails = []
 
     for text, iso, prec in PARSE:
-        got_iso, got_prec = coltrane.parse_recording_date(text)
+        got_iso, got_prec = artist.parse_recording_date(text)
         ok = got_iso == iso and got_prec == prec
         if not ok:
             fails.append(("parse", text, (iso, prec), (got_iso, got_prec)))
@@ -89,7 +89,7 @@ def main():
                  (got_iso, got_prec)))
 
     for iso, want in CLAMP:
-        got = coltrane.is_plausible_recording_date(iso)
+        got = artist.is_plausible_recording_date(iso)
         ok = got == want
         if not ok:
             fails.append(("clamp", iso, want, got))
@@ -97,7 +97,7 @@ def main():
               % ("PASS" if ok else "FAIL", str(iso)[:52], got))
 
     for text, want in COMPILATION:
-        got = coltrane.is_compilation(text)
+        got = artist.is_compilation(text)
         ok = got == want
         if not ok:
             fails.append(("compilation", text, want, got))
