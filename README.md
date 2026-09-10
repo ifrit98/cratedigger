@@ -47,10 +47,12 @@ against a real library on Windows only — see
 ### Install it
 
 ```bash
-pipx install cratedigger       # isolated, on your PATH
-# or
-pip install cratedigger
+pipx install git+https://github.com/ifrit98/cratedigger    # isolated, on your PATH
 ```
+
+**Not on PyPI yet.** When it lands there the distribution will be
+`cratedigger-cli`, because the bare name belongs to an unrelated Serato crate
+manager. The command you type stays `cratedigger` either way.
 
 Or run it from a clone with nothing installed at all — the toolkit is
 standard library only, so this works immediately:

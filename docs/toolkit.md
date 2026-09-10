@@ -336,7 +336,8 @@ The only code in the toolkit that modifies your files, built to be the last
 thing you reach for and the easiest thing to reverse. Needs `mutagen`:
 
 ```bash
-pip install cratedigger[tags]
+pip install "cratedigger[tags] @ git+https://github.com/ifrit98/cratedigger"
+# or just:  pip install mutagen
 ```
 
 Without it, `tags` refuses rather than falling back to rewriting whole files

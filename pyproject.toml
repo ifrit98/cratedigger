@@ -3,7 +3,10 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cratedigger"
+# The bare name `cratedigger` on PyPI belongs to an unrelated Serato crate
+# manager. The import package, the console command and the repository all
+# stay `cratedigger`; only the distribution name carries the suffix.
+name = "cratedigger-cli"
 version = "0.1.0"
 description = "Queryable metadata ontologies for music collections"
 readme = "README.md"

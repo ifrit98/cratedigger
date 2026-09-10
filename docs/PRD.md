@@ -316,8 +316,17 @@ strongest argument in the project for never wiring a deleter to a heuristic.
 
 ### Phase 3 — product surface
 
-**3.1 Packaging — DONE** — `pipx install cratedigger`, console entry point, so there
-is no clone step. Vocabulary ships as package data.
+**3.1 Packaging — DONE, not yet on PyPI** — console entry point and
+vocabulary as package data, so there is no clone step:
+`pipx install git+https://github.com/ifrit98/cratedigger`.
+
+The PyPI half was claimed here before it was true, and preparing the
+open-source release caught it. The bare name `cratedigger` on PyPI belongs to
+an unrelated Serato crate manager, so a reader following the old README would
+have installed somebody else's software. The distribution is now
+`cratedigger-cli`; the import package and the command stay `cratedigger`.
+Publishing is a remaining step, and the criterion in section 8 should be
+re-verified from PyPI once it is done rather than assumed to carry over.
 
 **3.2 Panel as primary — DONE** — first-run wizard, progress surviving a
 reload, vocabulary editing in the UI instead of raw JSON.
@@ -453,7 +462,7 @@ sharing decisions; and `doctor` reports correctly for a non-Coltrane project.
 | 1 | CI green on three platforms and three Python versions | met — 9 jobs, 3.8–3.12 |
 | 2 | ≥80% of an untagged, badly-named test folder identified correctly | met — 83.6% strict, n=3,336 (full library) |
 | 2 | human decisions needed for <20% of tracks | met — 4.4% on an untagged folder, full library |
-| 3 | install to first browser under 5 minutes for a non-developer | met — `pipx install cratedigger`, verified from a clean venv |
+| 3 | install to first browser under 5 minutes for a non-developer | met — one `pipx install git+…`, verified from a clean venv; re-verify from PyPI when published |
 | 3 | tag writing has a verified undo, proven by a round-trip test | met — `tests/test_tags.py`, run in CI |
 
 Both phase-2 rows were measured on 31 Aug 2026 once a valid *application*
