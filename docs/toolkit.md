@@ -379,6 +379,19 @@ runs on every push rather than skipping.
 > `--verify` compared case-sensitively and reported every correct write as a
 > mismatch.
 
+### FLAC only, for now
+
+Only formats with a tested write *and* undo are written: today that is FLAC.
+Every other file in a plan is listed as refused in the dry run and is never
+opened for writing in a real run; it comes through byte-identical.
+
+The reason is concrete. The plan's keys are Vorbis-comment names (`TITLE`,
+`LABEL`), and only Vorbis comments take them as they are. Handed `LABEL`,
+mutagen's MP4 tags store a truncated atom, `LABE`, that no player reads, and
+the write reports success. MP3 rejects such keys, but only by accident. A
+format joins the list (`WRITABLE_FORMATS` in `tags.py`) once it has its own
+key mapping and a round-trip test.
+
 ## Resolving duplicates
 
 ```bash

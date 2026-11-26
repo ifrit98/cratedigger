@@ -40,6 +40,42 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# Formats whose write AND undo are proven by tests/test_tags.py. Every other
+# format is refused before the journal is written, so it is never opened for
+# writing at all.
+#
+# Why an allow-list rather than "whatever mutagen opens": the plan's keys are
+# Vorbis-comment names (TITLE, LABEL), and only Vorbis comments take them as
+# they are. Handed LABEL, mutagen's MP4 tags silently store a truncated
+# four-character atom, "LABE", that no player reads -- the write reports
+# success, the file's bytes change, and the information is invisible. ID3
+# happens to reject such keys, but only by accident. A format joins this list
+# when it has its own key mapping and a round-trip test, not before.
+WRITABLE_FORMATS = ("FLAC",)
+
+
+def tag_format(f):
+    """mutagen's name for an opened file's format: FLAC, MP4, MP3, ..."""
+    return type(f).__name__
+
+
+def not_writable(MFile, path):
+    """None if this file's format can be written safely, else the reason.
+
+    Opens the file read-only to find out; never writes.
+    """
+    try:
+        f = MFile(path, easy=False)
+    except Exception as e:  # noqa: BLE001
+        return "unreadable: %s" % e
+    if f is None:
+        return "unrecognised format"
+    fmt = tag_format(f)
+    if fmt not in WRITABLE_FORMATS:
+        return ("%s is not writable yet (only %s has a tested write and undo)"
+                % (fmt, ", ".join(WRITABLE_FORMATS)))
+    return None
+
 
 def load_mutagen():
     try:
@@ -78,6 +114,11 @@ def write_tags(MFile, path, changes):
         return "unreadable: %s" % e
     if f is None:
         return "unrecognised format"
+    # Checked again here, not only in main(): this is the function that
+    # writes, so it must refuse on its own, before even adding a tag block.
+    fmt = tag_format(f)
+    if fmt not in WRITABLE_FORMATS:
+        return "refused: %s is not a writable format; nothing written" % fmt
     if f.tags is None:
         try:
             f.add_tags()
@@ -248,6 +289,25 @@ def main():
         print("  %d files in the plan do not exist and will be skipped"
               % len(missing))
 
+    # Formats without a tested write are refused up front, in the dry run as
+    # well as the real one, so the plan you read shows what will not happen.
+    refused = {}
+    absent = set(missing)
+    for full in sorted(plan):
+        if full in absent:
+            continue
+        why = not_writable(MFile, full)
+        if why:
+            refused[full] = why
+    if refused:
+        print("  %d files will be refused, nothing written to them:"
+              % len(refused))
+        for full in sorted(refused)[:10]:
+            print("    %s: %s"
+                  % (os.path.relpath(full, args.root), refused[full]))
+        if len(refused) > 10:
+            print("    ... and %d more" % (len(refused) - 10))
+
     if not args.write:
         print("\nDRY RUN. Nothing was opened for writing.\n")
         for full in sorted(plan)[:10]:
@@ -282,7 +342,7 @@ def main():
                "plan": os.path.abspath(args.plan), "files": {}}
     targets = []
     for full in sorted(plan):
-        if not os.path.exists(full):
+        if not os.path.exists(full) or full in refused:
             continue
         before = read_tags(MFile, full)
         if before is None:
@@ -318,6 +378,9 @@ def main():
         json.dump(journal, fh, ensure_ascii=False, indent=1)
 
     print("\nwrote %d files, %d failed" % (ok, failed))
+    if refused:
+        print("refused %d files whose format is not writable yet (listed"
+              " above);\nthey were not opened for writing" % len(refused))
     print("undo with:  --undo")
     print("check with: --verify")
     return 1 if failed else 0
