@@ -9,8 +9,15 @@ differently -- writes to it, and asserts the restored state is byte-identical
 to the original tag dictionary. Not "the changed fields reverted": identical,
 which is the only version of the claim worth making.
 
+The second half is the format guard. mutagen will happily open an MP4 or an
+MP3, and handed a Vorbis-style key it either refuses (ID3) or, worse, stores
+a truncated atom no player reads and reports success (MP4: LABEL becomes
+"LABE"). So only formats with a tested write and undo are written at all;
+every other file in a plan must come through a real run byte-identical.
+
 Skips cleanly when mutagen or ffmpeg is absent, since both are optional.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -23,7 +30,7 @@ ROOT = os.path.join(HERE, os.pardir)
 PKG = os.path.join(ROOT, "cratedigger")
 sys.path.insert(0, PKG)
 
-CASE_COUNT = 9
+CASE_COUNT = 15
 
 
 def have(binary):
@@ -53,6 +60,24 @@ def make_flac(path, seconds, tags):
         cmd += ["-metadata", "%s=%s" % (k, v)]
     cmd += ["-y", path, "-loglevel", "error"]
     subprocess.run(cmd, check=True)
+
+
+def make_lossy(path, codec_args):
+    """A short tagged file in a lossy format. False if ffmpeg lacks the
+    encoder (libmp3lame is not in every build)."""
+    cmd = (["ffmpeg", "-f", "lavfi", "-i", "sine=frequency=440:duration=1"]
+           + codec_args
+           + ["-metadata", "title=Original Title", "-y", path,
+              "-loglevel", "error"])
+    return subprocess.run(cmd).returncode == 0 and os.path.exists(path)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 16), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def run_tags(py, plan, root, *flags):
@@ -147,6 +172,64 @@ def main():
         if restored != before:
             print("   before  : %s" % json.dumps(before, sort_keys=True))
             print("   restored: %s" % json.dumps(restored, sort_keys=True))
+
+        # ------------------------------------------------ the format guard
+        # A plan mixing a writable format with two that are not. The run
+        # must write the FLAC and leave the others byte-for-byte untouched.
+        root2 = os.path.join(tmp, "lib2")
+        alb2 = os.path.join(root2, "Mixed")
+        os.makedirs(alb2)
+        flac2 = os.path.join(alb2, "01 lossless.flac")
+        m4a = os.path.join(alb2, "02 aac.m4a")
+        mp3 = os.path.join(alb2, "03 lame.mp3")
+        make_flac(flac2, 1, {"TITLE": "Original Title"})
+        make_lossy(m4a, ["-c:a", "aac", "-b:a", "96k"])
+        have_mp3 = make_lossy(mp3, ["-c:a", "libmp3lame", "-b:a", "128k"])
+
+        work2 = os.path.join(tmp, "work2")
+        os.makedirs(work2)
+        plan2 = os.path.join(work2, "tag_changes.csv")
+        with open(plan2, "w", encoding="utf-8", newline="") as fh:
+            fh.write("path,tag,current,proposed,source,confidence\n")
+            for name in ("01 lossless.flac", "02 aac.m4a", "03 lame.mp3"):
+                fh.write("Mixed/%s,LABEL,,Deutsche Grammophon,"
+                         "musicbrainz,high\n" % name)
+
+        sums = {p: sha256(p) for p in (m4a, mp3) if os.path.exists(p)}
+
+        proc = run_tags(py, plan2, root2)
+        out = proc.stdout.decode("utf-8", "replace")
+        check("dry run lists MP4 as refused",
+              proc.returncode == 0 and "MP4 is not writable" in out)
+
+        proc = run_tags(py, plan2, root2, "--write", "--yes")
+        out = proc.stdout.decode("utf-8", "replace")
+        check("refused M4A is byte-identical after a write",
+              sha256(m4a) == sums[m4a])
+        if have_mp3:
+            check("refused MP3 is byte-identical after a write",
+                  sha256(mp3) == sums[mp3])
+        else:
+            check("refused MP3 is byte-identical after a write", True,
+                  "(skipped: ffmpeg has no libmp3lame)")
+        flac_tags = snapshot(MFile, root2).get("Mixed/01 lossless.flac", {})
+        check("FLAC in the same plan is still written",
+              proc.returncode == 0
+              and flac_tags.get("label") == ["Deutsche Grammophon"], out
+              if proc.returncode else "")
+        with open(os.path.join(work2, "tag_journal.json"),
+                  encoding="utf-8") as fh:
+            journaled = sorted((json.load(fh).get("files") or {}).keys())
+        check("journal holds only the writable file",
+              journaled == ["Mixed/01 lossless.flac"], str(journaled))
+
+        # Regression for the bug that motivated the guard: called directly,
+        # the writer itself must refuse an MP4 rather than store "LABE".
+        import tags as tagmod
+        err = tagmod.write_tags(MFile, m4a, {"LABEL": "Columbia"})
+        check("write_tags refuses MP4 directly",
+              bool(err) and err.startswith("refused")
+              and sha256(m4a) == sums[m4a], str(err))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
