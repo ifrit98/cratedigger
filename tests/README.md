@@ -15,6 +15,33 @@ property applies to its tests.
 | `test_credits` | conductor and ensemble recovery, and its precision guards |
 | `test_scan` | incremental scan, on a real library built with ffmpeg |
 | `test_artist_profile` | artist mode is a profile, not a fork: the browser core names no artist, decisions are namespaced per collection, malformed profiles say so |
+| `test_consolidate` | the messy-drive fixture is as messy as it claims, and what each consolidation milestone must do with it (see below) |
+
+## The messy-drive fixture
+
+`fixtures/messy.py` builds two fake source drives in a temp directory with
+ffmpeg, in about two seconds: renamed copies, retagged copies, a lossy
+re-encode, a "FLAC" made from a 128k MP3, padded and upsampled hi-res, WMA
+and other formats the scan does not see yet, the same path on both drives
+holding different music, a truncated file, archives and video, OS junk,
+names other filesystems reject, and DSD files (written by
+`fixtures/dsf_writer.py`, since ffmpeg cannot encode DSD).
+
+```bash
+python tests/fixtures/messy.py /tmp/messy-drives   # build them to look at
+```
+
+`test_consolidate` checks two things. The **M0** checks prove the fixture
+itself: if the fake FLAC stopped being fake, every later test would pass for
+the wrong reason. The **milestone** checks state what the finished tool must
+do with the drives; each is tagged M1 to M6 and reported as `PEND` until its
+milestone is added to `ENABLED`, so CI stays green while the work lands one
+milestone at a time.
+
+One finding the fixture already produced: a truncated FLAC probes as healthy.
+Its header still claims the full length, ffprobe reports it, and even a full
+decode exits 0 and prints an MD5. The damage shows only as decode errors on
+stderr, which is why case 11 is an M2 (checksum) check, not a scan check.
 
 Most cases encode a bug that actually happened, which is why several read
 oddly. `26-2` is a Coltrane composition that a track-number stripper reduced
