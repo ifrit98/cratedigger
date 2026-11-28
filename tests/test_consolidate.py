@@ -3471,6 +3471,8 @@ def main():
                 "Documents/private notes.docx": b"private",
                 "The Testers/Show 1_2_3/scans/back.jpg": b"jpg",
                 "The Testers/Show 1_2_3/extras/deep/deep.jpg": b"jpg2",
+                "The Testers/Show 1_2_3/Scans (600 dpi)/Hi-res/inlay.jpg":
+                    b"jpg3",
                 "The Testers/Show 1_2_3/extras/deep/deep.m3u": b"#EXTM3U",
                 "The Testers/Show 1_2_3/extras/thing.dat": b"dat",
                 "Pictures/holiday.jpg": b"photo",
@@ -3635,18 +3637,27 @@ def main():
             why = lambda rel: sf_row(sh, rel).get("reason", "")  # noqa
             show = "The Testers/Show 1_2_3/"
             deep = sf_row(sh, show + "extras/deep/deep.jpg")
+            art = sf_row(sh, show + "Scans (600 dpi)/Hi-res/inlay.jpg")
             sys.path.insert(0, PKG)
             import plan as Pl
             # loose tracks at the listed folder's root don't adopt a photo
-            # deep below it; an album's picture travels at any depth
+            # below it; an album's art folders go at any depth, other
+            # folders' pictures one down only
             top = {"path": "Users/me/Music"}
             alb = {"path": "Users/me/Music/A/Album"}
-            unit = [Pl.adoptable("Users/me/Music/Photos/2019/x.jpg", "image",
+            unit = [Pl.adoptable("Users/me/Music/Photos/x.jpg", "image",
                                  top, set(), "Users/me/Music"),
-                    Pl.adoptable("Photos/2019/x.jpg", "image", {"path": ""},
+                    Pl.adoptable("Photos/x.jpg", "image", {"path": ""},
                                  set(), ""),
-                    Pl.adoptable("Users/me/Music/A/Album/Art/Hi/x.jpg",
-                                 "image", alb, set(), "Users/me/Music")]
+                    Pl.adoptable("Users/me/Music/A/Album/Artwork/Hi/x.jpg",
+                                 "image", alb, set(), "Users/me/Music"),
+                    Pl.adoptable("Users/me/Music/A/Album/Photos/2019/x.jpg",
+                                 "image", alb, set(), "Users/me/Music"),
+                    Pl.adoptable("Users/me/Music/A/Album/Art/x/y.jpg",
+                                 "image", alb, set(), "Users/me/Music"),
+                    Pl.adoptable("Users/me/Music/A/Album/Artists I Met/x/"
+                                 "y.jpg", "image", alb, set(),
+                                 "Users/me/Music")]
             return (st("Documents/private notes.docx") == "skipped"
                     and "album's own" in why("Documents/private notes.docx")
                     and st("Music/Music Library.musiclibrary/Library.musicdb")
@@ -3654,26 +3665,29 @@ def main():
                     and "app data" in why(
                         "Music/Music Library.musiclibrary/Library.musicdb")
                     and st(show + "scans/back.jpg") == "copy"
-                    and st(show + "extras/deep/deep.jpg") == "copy"
-                    and deep.get("dest_path") == "The Testers/Show 1_2_3/"
-                    "extras/deep/deep.jpg"
+                    and st(show + "extras/deep/deep.jpg") == "skipped"
+                    and art.get("status") == "copy"
+                    and art.get("dest_path") == "The Testers/Show 1_2_3/"
+                    "Scans (600 dpi)/Hi-res/inlay.jpg"
                     and st(show + "extras/deep/deep.m3u") == "skipped"
                     and st(show + "extras/thing.dat") == "skipped"
                     and st("Pictures/holiday.jpg") == "skipped"
                     and "album's own" in why("Pictures/holiday.jpg")
-                    and unit == [False, False, True],
-                    "docx %s; musicdb %s; scans %s; deep picture %s (%s); "
+                    and unit == [False, False, True, False, True, False],
+                    "docx %s; musicdb %s; scans %s; deep picture %s; art "
+                    "folder %s (%s); "
                     "deep playlist %s; other one down %s; photo outside "
                     "the albums %s; adoptable %s" % (
                         st("Documents/private notes.docx"),
                         st("Music/Music Library.musiclibrary/Library.musicdb"),
                         st(show + "scans/back.jpg"), deep.get("status"),
-                        deep.get("dest_path"),
+                        art.get("status"), art.get("dest_path"),
                         st(show + "extras/deep/deep.m3u"),
                         st(show + "extras/thing.dat"),
                         st("Pictures/holiday.jpg"), unit))
-        record("SF", "only an album's own files go with it, its pictures at "
-               "any depth; documents and app data stay", sf_adoption)
+        record("SF", "only an album's own files go with it, its art folders "
+               "at any depth; documents, photos and app data stay",
+               sf_adoption)
 
         def sf_quality_192k():
             t = sf_tree()

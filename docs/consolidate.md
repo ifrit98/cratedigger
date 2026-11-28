@@ -281,10 +281,13 @@ top-level folders, so an artist meets the folder spelling already there. Every f
   Music app's library, links, unreadable files, files that aren't an
   album's own, and the sidecars of a copy that isn't kept.
 
-An album's own files are those in its folder, its pictures at any depth
-(scans, artwork), and the sidecars and playlists one folder down. A folder
-that holds other albums keeps only the pictures, sidecars and playlists
-directly in it. Loose tracks at the root the census listed keep only the
+An album's own files are those in its folder; the pictures, sidecars and
+playlists one folder down; and the pictures at any depth in an art folder,
+one named like Scans, Artwork, Covers, Booklet or Images. A picture deeper
+in any other folder (`Album/Photos/2019/`) stays, so a stray track can't
+take a photo collection into the music share; retire-check lists it. A
+folder that holds other albums keeps only the pictures, sidecars and
+playlists directly in it. Loose tracks at the root the census listed keep only the
 files beside them. So they don't take the drive's documents and photos
 with them into the music share.
 

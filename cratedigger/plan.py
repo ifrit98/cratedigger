@@ -198,15 +198,23 @@ def top_folders(mount):
         return []
 
 
+ART_DIR = re.compile(r"(?<![a-z0-9])(scans?|artworks?|covers?|booklets?|"
+                     r"inlays?|images?|jpe?gs?|pngs?|tiffs?)(?![a-z0-9])"
+                     r"|^art$", re.I)
+
+
 def adoptable(path, kind, rel, containers, root=""):
     """Whether a file that isn't audio is copied with album REL, the
     deepest album folder above it. Only an album's own files go with it:
-    those in its folder; its pictures at any depth; its sidecars and
-    playlists one folder down. A folder that holds other albums keeps only
-    the pictures, sidecars and playlists directly in it. Loose tracks in
-    the root the census listed (ROOT, "" for the whole drive) keep only the
-    files beside them, so they don't hand the drive's documents and photos
-    to the music share."""
+    those in its folder; pictures, sidecars and playlists one folder down;
+    and pictures at any depth in an art folder (Scans, Artwork, Covers,
+    Booklet, Images...). A picture deeper in any other folder stays, so a
+    stray track above a photo collection doesn't take the photos into the
+    music share; retire-check lists it. A folder that holds other albums
+    keeps only the pictures, sidecars and playlists directly in it. Loose
+    tracks in the root the census listed (ROOT, "" for the whole drive)
+    keep only the files beside them, so they don't hand the drive's
+    documents and photos to the music share."""
     here = os.path.dirname(path) == rel["path"]
     if rel["path"] in containers:
         return here and kind in COMPANION
@@ -214,10 +222,10 @@ def adoptable(path, kind, rel, containers, root=""):
         return True
     if rel["path"] in ("", root):
         return False
-    if kind == "image":
-        return True
     inner = path[len(rel["path"]) + 1:]
-    return inner.count("/") == 1 and kind in COMPANION
+    if inner.count("/") == 1:
+        return kind in COMPANION
+    return kind == "image" and bool(ART_DIR.search(inner.split("/")[0]))
 
 
 def shorten(name, limit, original):
