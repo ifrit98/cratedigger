@@ -245,14 +245,20 @@ def inside(path, mount):
     return relative_to(path, mount) is not None
 
 
+def _device(path):
+    return os.stat(path).st_dev
+
+
 def spelled_on(path, mount, darwin=None, exists=os.path.exists,
-               samefile=os.path.samefile):
+               samefile=os.path.samefile, device=_device):
     """PATH as spelled under MOUNT, or None when it is not on that volume.
 
     macOS reaches its Data volume through firmlinks: /Users/me/Music is
     /System/Volumes/Data/Users/me/Music, and nothing in the first spelling
     says so. A path that doesn't exist yet is placed by its nearest folder
-    that does. Elsewhere this is relative_to().
+    that does. /Volumes is reached the same way, so the other spelling of
+    a drive mounted there leads into that drive: the device must be the
+    mount's too. Elsewhere this is relative_to().
     """
     if relative_to(path, mount) is not None:
         return path
@@ -267,7 +273,8 @@ def spelled_on(path, mount, darwin=None, exists=os.path.exists,
         p = parent
     alt = os.path.join(mount, p.lstrip(os.sep))
     try:
-        if not (exists(alt) and samefile(alt, p)):
+        if not (exists(alt) and samefile(alt, p)
+                and device(p) == device(mount)):
             return None
     except OSError:
         return None

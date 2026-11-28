@@ -3718,14 +3718,20 @@ def main():
             same = lambda a, b: True          # noqa: E731
             differ = lambda a, b: False       # noqa: E731
             m = "/System/Volumes/Data"
+            # /Volumes is a firmlink too: a drive mounted there is reached
+            # by both spellings, but is a device of its own
+            disk |= {"/Volumes", "/Volumes/Stick", "/Volumes/Stick/out",
+                     m + "/Volumes/Stick/out"}
+            dev = lambda p: 2 if p.startswith("/Volumes/") else 1  # noqa
             got = [
-                Vo.spelled_on("/Users/me/Music", m, True, ex, same),
-                Vo.spelled_on("/Users/me/out/new", m, True, ex, same),
-                Vo.spelled_on("/Users/me/Music", m, True, ex, differ),
-                Vo.spelled_on("/Users/me/Music", m, False, ex, same),
-                Vo.spelled_on(m + "/Users/me/Music", m, True, ex, same)]
+                Vo.spelled_on("/Users/me/Music", m, True, ex, same, dev),
+                Vo.spelled_on("/Users/me/out/new", m, True, ex, same, dev),
+                Vo.spelled_on("/Users/me/Music", m, True, ex, differ, dev),
+                Vo.spelled_on("/Users/me/Music", m, False, ex, same, dev),
+                Vo.spelled_on(m + "/Users/me/Music", m, True, ex, same, dev),
+                Vo.spelled_on("/Volumes/Stick/out", m, True, ex, same, dev)]
             want = [m + "/Users/me/Music", m + "/Users/me/out/new", None,
-                    None, m + "/Users/me/Music"]
+                    None, m + "/Users/me/Music", None]
             live = "not macOS"
             if sys.platform == "darwin" and os.path.isdir(m):
                 # a real temporary folder, through its firmlink: the output
