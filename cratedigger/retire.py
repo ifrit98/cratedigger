@@ -22,6 +22,10 @@ The answer is yes only when all of these hold:
 - each file a plan skipped is listed in `retire_acceptance.csv` (columns
   volume_id, path, reason, and optionally sha256), a sheet you fill in.
 
+When the census listed one folder (`census --folder`), every check covers
+that folder only, and a yes says so: the rest of the drive was never
+listed, so it is not a yes for the drive.
+
 A rung 2 or 3 duplicate (a retagged or lossy copy) restores as its keeper,
 not byte for byte; those are listed. When the answer is no, the
 outstanding rows go to `OUTPUT/retire/<alias>-<time>.csv`; fill in `reason`
@@ -101,11 +105,23 @@ def latest_rehash(out):
     return got
 
 
-def drive_differences(mount, rows):
-    """What the drive holds now that the census didn't, or not as it was."""
+def census_scope(vdir):
+    """The folder the census listed, relative to the drive: "" for all."""
+    try:
+        with open(os.path.join(vdir, "census.summary.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh).get("root") or ""
+    except (OSError, ValueError):
+        return ""
+
+
+def drive_differences(mount, rows, sub=""):
+    """What the drive holds now that the census didn't, or not as it was,
+    in the folder SUB the census listed."""
     then = {r["path"]: r for r in rows}
     seen, diffs = set(), []
-    for r in census.walk(volumes.long_path(mount), volumes.long_path(mount)):
+    top = os.path.join(mount, *sub.split("/")) if sub else mount
+    for r in census.walk(volumes.long_path(top), volumes.long_path(mount)):
         p = r["path"]
         seen.add(p)
         old = then.get(p)
@@ -151,6 +167,9 @@ def main():
                  % (vol["alias"], vol["alias"]))
     sums = {r.get("path"): r for r in
             plan.read_jsonl(os.path.join(vdir, "hashes.jsonl"))}
+    scope = census_scope(vdir)
+    where = "%s, folder %s" % (vol["alias"], scope) if scope \
+        else vol["alias"]
 
     todo, notes = [], []
 
@@ -164,7 +183,7 @@ def main():
             "its folder listing to be sure nothing was added since the "
             "census")
     else:
-        for p, why in drive_differences(mount, cen):
+        for p, why in drive_differences(mount, cen, scope):
             owe(p, "", "drive changed", why + ": census and hash the drive "
                 "again, then plan")
 
@@ -297,7 +316,10 @@ def main():
     if not todo:
         print("retire-check %s: yes. Every file is copied, or a duplicate "
               "of a copy, verified on the destination and its backup "
-              "since, or accepted as left out." % vol["alias"])
+              "since, or accepted as left out." % where)
+        if scope:
+            print("  This covers %s only. The rest of the drive was never "
+                  "listed: this is not a yes for the drive." % scope)
         if keepers:
             print("  %d files are retagged or lossy duplicates: they "
                   "restore as their keeper, not byte for byte; listed in %s"
@@ -313,7 +335,7 @@ def main():
     for t in todo:
         kinds[t["status"]] = kinds.get(t["status"], 0) + 1
     print("retire-check %s: no. %d files outstanding: %s" % (
-        vol["alias"], len(todo),
+        where, len(todo),
         ", ".join("%s %d" % kv for kv in sorted(kinds.items()))))
     for t in todo[:20]:
         print("  %s: %s" % (t["path"] or "(drive)", t["why"]))

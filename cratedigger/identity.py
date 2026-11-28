@@ -29,9 +29,10 @@ they join same-audio groups but never relate two releases.
 
 Releases are compared as sets of recordings: same, superset, subset or
 overlap. Each cluster of related releases gets a keeper from rank_copies,
-with the reason. A track of another copy is a duplicate only when the
-keeper holds the same recording; a track that only the other copy has stays
-a copy to keep, so a bonus track is never lost to a better-sounding subset.
+with the reason. A track of another copy is a duplicate when the keeper
+holds the same recording; a track that only the other copies have is kept
+once per distinct audio (split_cluster), so a bonus track is never lost to
+a better-sounding subset, nor kept only in the worse of two qualities.
 
 The keeper is preselected for review only where that is safe: rungs 1 and 2,
 and rung 3 when the keeper holds every recording in the cluster. Nothing is
@@ -100,8 +101,8 @@ EVIDENCE_FIELDS = ("title", "album_artist", "release_year", "genre_primary",
 HINT_FIELDS = ("genre", "year", "collections", "source")
 
 CRITERIA = ("damaged", "quality_flag", "lossless", "tier", "bits", "rate",
-            "complete", "rip_log_or_cue", "tags", "volume_preference",
-            "path")
+            "own_folder", "complete", "rip_log_or_cue", "tags",
+            "volume_preference", "path")
 REASONS = {
     "damaged": "the other copies are damaged",
     "quality_flag": "the other copies carry a quality flag",
@@ -109,6 +110,8 @@ REASONS = {
     "tier": "a higher quality tier",
     "bits": "more bits in use",
     "rate": "a higher sample rate",
+    "own_folder": "an album folder of its own, where the others are loose "
+                  "tracks in a folder that holds other albums",
     "complete": "it holds more of the cluster's tracks",
     "rip_log_or_cue": "it has a rip log or cue sheet",
     "tags": "fuller tags",
@@ -348,8 +351,26 @@ def rank_key(r, ctx):
         else len(prefer)
     return (int(damaged), int(flagged), lossless,
             TIER_RANK.get(r.get("quality_tier"), 5), -min(bits),
-            -min(rates), -covered, -sidecar, -filled, pref,
+            -min(rates), int(r["release_id"] in ctx["holds_albums"]),
+            -covered, -sidecar, -filled, pref,
             "%s:%s" % (r["volume_id"], r["path"]))
+
+
+def holds_albums(releases):
+    """IDs of releases whose folder holds another release's folder: loose
+    tracks beside albums, which make a worse keeper than an album folder."""
+    paths = defaultdict(dict)
+    for r in releases:
+        paths[r["volume_id"]][r["path"]] = r["release_id"]
+    out = set()
+    for vid, by_path in paths.items():
+        for p in by_path:
+            d = p
+            while d:
+                d = os.path.dirname(d)
+                if d in by_path:
+                    out.add(by_path[d])
+    return out
 
 
 def rank_copies(rels, ctx):
@@ -428,8 +449,9 @@ def per_track(keeper_tracks, other_tracks, rec_of, group_of, group_rung,
 
     A track is a duplicate only if the keeper holds its recording intact; a
     silent track only if the keeper holds the same audio. A track whose only
-    match in the keeper is damaged stays unique. One rule for run() and for
-    duplicates_for(), so the two cannot drift apart.
+    match in the keeper is damaged stays unique. split_cluster() applies it
+    release by release, for run() and for duplicates_for() alike, so the
+    two cannot drift apart.
     """
     damaged = set(damaged)
     by_rec = defaultdict(list)
@@ -449,6 +471,32 @@ def per_track(keeper_tracks, other_tracks, rec_of, group_of, group_rung,
         of = (same or mates)[0]
         dups.append({"track": tid, "of": of,
                      "rung": group_rung[group_of[tid]] if same else 3})
+    return dups, sorted(unique)
+
+
+def split_cluster(keeper_tracks, others_by_release, maps, damaged=()):
+    """(duplicates, unique) for a cluster, its releases after the keeper
+    given in rank order as lists of track IDs.
+
+    Each release is matched against the keeper first, exactly as
+    per_track() does. What the keeper lacks is then matched against the
+    unique tracks of the releases before it, but only for the same audio
+    (rungs 1 and 2): a recording the keeper doesn't hold is copied once
+    per distinct audio, not once per release. Releases are ranked as
+    wholes, so an earlier release may hold a track in worse quality than a
+    later one; a rung 3 match there keeps both. run() and duplicates_for()
+    both use this.
+    """
+    kept, dups, unique = [], [], []
+    for tracks in others_by_release:
+        d1, u1 = per_track(keeper_tracks, tracks, *maps, damaged=damaged)
+        d2, u2 = per_track(kept, u1, *maps, damaged=damaged) if kept \
+            else ([], u1)
+        same = [d for d in d2 if d["rung"] <= 2]
+        u2 = sorted(u2 + [d["track"] for d in d2 if d["rung"] > 2])
+        dups += d1 + same
+        unique += u2
+        kept += u2
     return dups, sorted(unique)
 
 
@@ -489,12 +537,12 @@ def duplicates_for(manifest, cluster_id, keeper_id):
     if keeper_id not in cluster["releases"]:
         raise ValueError("%s is not in %s" % (keeper_id, cluster_id))
     order = cluster.get("ranking") or cluster["releases"]
-    others = [t["track_id"] for rid in order if rid != keeper_id
-              for t in rels[rid]["tracks"]]
-    dups, unique = per_track([t["track_id"] for t in
-                              rels[keeper_id]["tracks"]], others,
-                             *recording_maps(ident.get("recordings", [])),
-                             damaged=cluster.get("damaged") or ())
+    others = [[t["track_id"] for t in rels[rid]["tracks"]]
+              for rid in order if rid != keeper_id]
+    dups, unique = split_cluster([t["track_id"] for t in
+                                  rels[keeper_id]["tracks"]], others,
+                                 recording_maps(ident.get("recordings", [])),
+                                 damaged=cluster.get("damaged") or ())
     return {"duplicates": dups, "unique": unique}
 
 
@@ -542,7 +590,7 @@ def run(releases, vols, title_clusters, config=None):
     ctx = {"H": H, "flags": flags, "prefer": list(cfg["prefer_volumes"]),
            "family": {tid: census.codec_family(t.get("codec"))
                       for tid, t in track_by_id.items()},
-           "bits": {}}
+           "bits": {}, "holds_albums": holds_albums(releases)}
     for tid, t in track_by_id.items():
         eff = (measures.get(tid, {}).get("padded") or {}) \
             .get("effective_bits")
@@ -663,9 +711,9 @@ def run(releases, vols, title_clusters, config=None):
         else:
             pre, why = False, "the keeper lacks some of the recordings"
 
-        dups, unique = per_track(
+        dups, unique = split_cluster(
             [t["track_id"] for t in keeper["tracks"]],
-            [t["track_id"] for r in order[1:] for t in r["tracks"]], *maps,
+            [[t["track_id"] for t in r["tracks"]] for r in order[1:]], maps,
             damaged=[t["track_id"] for r in rels for t in r["tracks"]
                      if (H.get(t["track_id"]) or {}).get("damaged")])
         for d in dups:

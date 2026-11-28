@@ -42,9 +42,9 @@ cratedigger init --library "D:\Music" --artist "Bill Evans"
 | | |
 |---|---|
 | `all` | scan → build → views → browse |
-| `census --volume NAME` | list every file on a registered drive, by kind |
+| `census --volume NAME [--folder PATH]` | list every file on a registered drive, by kind; with `--folder`, only that folder |
 | `scan` | probe every file. **The slow stage** (~750 files/min) |
-| `scan --volume NAME` | probe a registered drive instead of the library |
+| `scan --volume NAME` | probe a registered drive instead of the library, keeping to the folder its census listed |
 | `quality --volume NAME` | flag lossless files that are lossy, upsampled or padded underneath. Provisional thresholds |
 | `fingerprint --volume NAME` | raw Chromaprint fingerprints of a registered drive, so the merge can match a FLAC to its MP3. Needs `fpcalc`; no network; resumes if stopped |
 | `hash --volume NAME [--all]` | file and audio checksums for a registered drive, audio only unless `--all`. A full read of the drive; resumes if stopped |

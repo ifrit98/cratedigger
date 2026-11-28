@@ -57,11 +57,18 @@ drive on the machine you scan it from.
 ```bash
 cratedigger census --volume old-laptop
 cratedigger census --volume old-laptop --sniff
+cratedigger census --volume mac --folder ~/Music     # one folder only
 ```
 
 One row per file in `output/volumes/<id>/census.jsonl`, with its kind:
-audio, sidecar, container, archive, video, image, playlist, os_junk or
-other. Archives, disc images and video are listed and never opened.
+audio, sidecar, container, archive, video, image, playlist, os_junk,
+app_data or other. app_data is the Music or iTunes app's own library (its
+databases and the files in a `.musiclibrary` bundle); it isn't copied.
+Archives, disc images and video are listed and never opened.
+
+With `--folder`, only that folder is listed, and `scan` keeps to it. Use it
+for music on a computer's own disk, where the drive holds much else.
+retire-check then vouches for that folder only, and says so.
 `--sniff` reads the first 16 bytes of files whose extension says nothing,
 to find audio that has lost its name.
 
@@ -200,16 +207,20 @@ overlap. Each cluster gets a keeper, chosen in this order:
 1. not damaged, then not flagged by the quality pass;
 2. lossless before lossy;
 3. higher measured resolution;
-4. more of the tracks;
-5. a rip log or cue sheet;
-6. fuller tags;
-7. drive preference: `identity.prefer_volumes` in `cratedigger.json`, or
+4. an album folder of its own, before loose tracks in a folder that holds
+   other albums;
+5. more of the tracks;
+6. a rip log or cue sheet;
+7. fuller tags;
+8. drive preference: `identity.prefer_volumes` in `cratedigger.json`, or
    registration order;
-8. path.
+9. path.
 
-The reason is recorded. Another copy's track counts as a duplicate only if
-the keeper holds the same recording. A bonus track that only the other
-copy has stays a copy to keep.
+The reason is recorded. Another copy's track counts as a duplicate when the
+keeper holds the same recording. A track the keeper lacks, such as a bonus
+track, is kept from the first copy in that order that has it, and from a
+later copy too when its audio differs (FLAC where the first has MP3, say),
+so a bonus track is never kept only in the worse quality.
 
 Tags and folder hints from every copy are merged into the keeper's entry,
 each with its source. A copy filed in a Jazz folder on one drive tells you
@@ -258,16 +269,23 @@ cratedigger plan --check 20261128-143000
 
 `plan` reads the catalogue, each drive's census and checksums, and
 `duplicates_decisions.csv`, and writes the sheets described in
-[outputs.md](outputs.md). It reads and writes no drive except cratedigger's
-own folders. Every file on every source drive gets one row in `files.csv`:
+[outputs.md](outputs.md). It writes no drive except cratedigger's own
+folders, and reads none but those, except for the names of the NAS's
+top-level folders, so an artist meets the folder spelling already there. Every file on every source drive gets one row in `files.csv`:
 
 - **copy**: to the NAS, at the path in `copies.csv`;
 - **duplicate**: not copied, because its keeper is; it names the keeper and
   where the keeper goes;
 - **skipped**, with the reason: archives (extract them and plan again),
-  video (it belongs with your video, not the music library), OS files,
-  links, unreadable files, files outside any album folder, and the sidecars
-  of a copy that isn't kept.
+  video (it belongs with your video, not the music library), OS files, the
+  Music app's library, links, unreadable files, files that aren't an
+  album's own, and the sidecars of a copy that isn't kept.
+
+An album's own files are those in its folder, and the images, sidecars and
+playlists one folder down (scans, artwork). A folder that holds other
+albums keeps only its images, sidecars and playlists, and nothing below.
+So loose tracks at a drive's root don't take the drive's documents and
+photos with them into the music share.
 
 A cluster's keeper is the one you chose in `duplicates_decisions.csv`, or
 the preselected one. A cluster with neither is undecided, and every copy in
@@ -278,11 +296,15 @@ listed in `plan.json` and treated as undecided.
 (`layout` in `cratedigger.json`), and file names are kept. The album artist
 and title are used only when every track's tags agree; the album artist falls
 back to the artist when every track has the same one. Otherwise the album
-goes to `_Unsorted/<drive alias>/<its folder>/` for you to place. Names are
-changed only where NTFS, exFAT or SMB can't store them: Unicode normalised to
-NFC; `\ / : * ? " < > |` and trailing dots or spaces replaced; Windows'
-reserved names; paths over 240 characters; and names that differ only in
-case. Every change is logged in `copies.csv`.
+goes to `_Unsorted/<drive alias>/<its folder>/` for you to place. A `/` or
+`\` in a tag becomes `_`, so `Live 1/2/03` stays one folder. One artist gets
+one folder, however its tags spell the accents or case: the spelling
+already at the top of the NAS, else the one with the most accented
+letters, then the most albums. Names are changed only where NTFS, exFAT or
+SMB can't store them: Unicode normalised to NFC; `\ / : * ? " < > |` and
+trailing dots or spaces replaced; Windows' reserved names; paths over 240
+characters; and names that differ only in case. Every change is logged in
+`copies.csv`.
 
 **The restore record.** The run folder is written to `output/plan/` and to
 every record folder, and each copy is read back against its

@@ -245,13 +245,43 @@ def inside(path, mount):
     return relative_to(path, mount) is not None
 
 
+def spelled_on(path, mount, darwin=None, exists=os.path.exists,
+               samefile=os.path.samefile):
+    """PATH as spelled under MOUNT, or None when it is not on that volume.
+
+    macOS reaches its Data volume through firmlinks: /Users/me/Music is
+    /System/Volumes/Data/Users/me/Music, and nothing in the first spelling
+    says so. A path that doesn't exist yet is placed by its nearest folder
+    that does. Elsewhere this is relative_to().
+    """
+    if relative_to(path, mount) is not None:
+        return path
+    if not ((sys.platform == "darwin") if darwin is None else darwin):
+        return None
+    p, tail = os.path.abspath(path), []
+    while not exists(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            return None
+        tail.insert(0, os.path.basename(p))
+        p = parent
+    alt = os.path.join(mount, p.lstrip(os.sep))
+    try:
+        if not (exists(alt) and samefile(alt, p)):
+            return None
+    except OSError:
+        return None
+    return os.path.join(alt, *tail) if tail else alt
+
+
 def open_volume(root, volume, out):
     """The identity of the volume ROOT is on, for a pass that reads it.
 
     Exits, saying why, unless ROOT's volume can be identified, is VOLUME
     (when one is given), and OUT -- what the pass writes -- is on another
     volume: a pass never writes to the drive it reads. The result is
-    identify()'s, plus `subroot`, ROOT's path on the volume.
+    identify()'s, plus `subroot`, ROOT's path on the volume, and `root`,
+    ROOT spelled under the mount (they differ on macOS; see spelled_on).
     """
     info = identify(root)
     vid = info.get("volume_id")
@@ -260,14 +290,16 @@ def open_volume(root, volume, out):
                  % (root, info.get("error")))
     if volume and vid != volume:
         sys.exit("refusing: %s is on %s, not %s" % (root, vid, volume))
-    subroot = relative_to(root, info["mount"])
+    on = spelled_on(root, info["mount"])
+    subroot = relative_to(on, info["mount"]) if on else None
     if subroot is None:
         sys.exit("refusing: %s is not under its mount %s"
                  % (root, info["mount"]))
-    if inside(out, info["mount"]):
+    if spelled_on(out, info["mount"]) is not None:
         sys.exit("refusing: %s is on the volume being read; cratedigger "
                  "never writes to a drive it reads" % out)
     info["subroot"] = subroot
+    info["root"] = on           # ROOT as spelled under the mount
     return info
 
 

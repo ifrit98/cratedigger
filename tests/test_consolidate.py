@@ -37,7 +37,7 @@ sys.path.insert(0, HERE)
 from fixtures import messy  # noqa: E402
 
 # Milestones whose checks must pass. Add one when it lands.
-ENABLED = ("M0", "M1", "M2", "M3", "M4", "M6")
+ENABLED = ("M0", "M1", "M2", "M3", "M4", "M6", "SF")
 
 CASE_COUNT = 18      # recomputed in main() from the enabled checks
 
@@ -3416,6 +3416,339 @@ def main():
                     "nt %d/3" % (rc, kept, rc2, len(refused), len(nt_bad)))
         record("M6", "a hand-edited plan or ledger can't reach outside the "
                "NAS", m6_crafted_paths)
+
+        # ========================== SF: fixes from the first real-data run
+        # A drive of its own, invented names. Only its Library folder is
+        # listed; the music app, loose copies and documents live in it.
+        sfdir = os.path.join(tmp, "sf")
+        sfs = os.path.join(sfdir, "drive")
+        lib = os.path.join(sfs, "Library")
+        sfnas = os.path.join(sfdir, "nas")
+        sfrec = os.path.join(sfdir, "recs")
+        sfproj = os.path.join(sfdir, "project")
+        sfout = os.path.join(sfproj, "output")
+        sf = {}
+        sf_vid = "vol-test-S"
+        sf_map = {sfs: sf_vid, sfnas: "vol-test-SN", sfrec: "vol-test-SR",
+                  sfproj: "vol-test-SW"}
+
+        def sf_tree():
+            if "cfg" in sf:
+                return sf
+            def song(rel, seed, rate=44100, **tags):
+                messy.noise(os.path.join(lib, *rel.split("/")), seed,
+                            rate=rate, tags=tags)
+            song("The Testers/Show 1_2_3/01 Opener.flac", 901,
+                 artist="The Testers", album="Show 1/2/3", title="Opener",
+                 track="1")
+            song("The Testers/Show 4_5_6/01 Closer.flac", 902,
+                 artist="The Testers", album="Show 4/5/6", title="Closer",
+                 track="1")
+            for src, dst in (("The Testers/Show 1_2_3/01 Opener.flac",
+                              "loose-a.flac"),
+                             ("The Testers/Show 4_5_6/01 Closer.flac",
+                              "loose-b.flac")):
+                shutil.copyfile(os.path.join(lib, *src.split("/")),
+                                os.path.join(lib, dst))
+            song("Bjorn Testsson/Quiet Album/01 Hush.flac", 903,
+                 artist="Bjorn Testsson", album="Quiet Album", title="Hush",
+                 track="1")
+            song("Bj\u00f6rn Testsson/Loud Album/01 Roar.flac", 904,
+                 artist="Bj\u00f6rn Testsson", album="Loud Album",
+                 title="Roar", track="1")
+            song("Hi Res Testers/High Album/01 Air.flac", 905, rate=192000,
+                 artist="Hi Res Testers", album="High Album", title="Air",
+                 track="1")
+            messy.noise(os.path.join(sfs, "Outside", "Outside.flac"), 906,
+                        tags={"artist": "Nobody", "album": "Not Listed"})
+            extras = {
+                "Music/Music Library.musiclibrary/Library.musicdb": b"db",
+                "Music/Music Library.musiclibrary/sentinel": b"",
+                "Music/Media.localized/.localized/en.strings": b"x",
+                "Music/iTunes Library.itl": b"itl",
+                "Music/Media.localized/.Media Preferences.plist": b"p",
+                "Documents/private notes.docx": b"private",
+                "The Testers/Show 1_2_3/scans/back.jpg": b"jpg",
+                "The Testers/Show 1_2_3/extras/deep/deep.jpg": b"jpg2",
+            }
+            for rel, data in extras.items():
+                full = os.path.join(lib, *rel.split("/"))
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "wb") as fh:
+                    fh.write(data)
+            for d in (sfnas, sfrec, sfout):
+                os.makedirs(d, exist_ok=True)
+            vd = os.path.join(sfout, "volumes", sf_vid)
+            os.makedirs(vd, exist_ok=True)
+            steps = [
+                (CENSUS, ["--root", lib, "--volume", sf_vid, "--out",
+                          os.path.join(vd, "census.jsonl")]),
+                (SCAN, ["--root", lib, "--volume", sf_vid, "--out",
+                        os.path.join(vd, "raw_probe.jsonl"), "--from-census",
+                        os.path.join(vd, "census.jsonl")]),
+                (HASHES, ["--root", lib, "--volume", sf_vid, "--census",
+                          os.path.join(vd, "census.jsonl"), "--out",
+                          os.path.join(vd, "hashes.jsonl"), "--probe",
+                          os.path.join(vd, "raw_probe.jsonl"), "--all"]),
+                (QUALITY, ["--root", lib, "--volume", sf_vid, "--probe",
+                           os.path.join(vd, "raw_probe.jsonl"), "--hashes",
+                           os.path.join(vd, "hashes.jsonl"), "--out",
+                           os.path.join(vd, "quality.jsonl")]),
+                (BUILD, ["--raw", os.path.join(vd, "raw_probe.jsonl"),
+                         "--out", sfout]),
+            ]
+            sf["steps"] = [run_py(sc, ar, sf_map) for sc, ar in steps]
+            cfg = {"mode": "library", "output": "output", "records": [sfrec],
+                   "volumes": [
+                       {"id": sf_vid, "alias": "stick", "role": "source"},
+                       {"id": "vol-test-SN", "alias": "nas",
+                        "role": "primary", "last_mount": sfnas}]}
+            sf["cfg"] = os.path.join(sfproj, "cratedigger.json")
+            with open(sf["cfg"], "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh, indent=1)
+            sf["census"] = jsonl(os.path.join(vd, "census.jsonl"))
+            sf["quality"] = jsonl(os.path.join(vd, "quality.jsonl"))
+            return sf
+
+        def sf_plan(run_id):
+            # a run folder is written once, so each plan runs once
+            if run_id not in sf.setdefault("plans", {}):
+                t = sf_tree()
+                rc, text = run_py(PLAN, ["--config", t["cfg"], "--out",
+                                         sfout, "--run-id", run_id], sf_map)
+                sf["plans"][run_id] = (rc, text, sheets(
+                    os.path.join(sfout, "plan", run_id)))
+            return sf["plans"][run_id]
+
+        def sf_row(sh, rel):
+            return next((f for f in sh.get("files", [])
+                         if f["path"] == "Library/" + rel), {})
+
+        def sf_census_kinds():
+            t = sf_tree()
+            kinds = {r["path"]: r["kind"] for r in t["census"]}
+            k = lambda rel: kinds.get("Library/" + rel)   # noqa: E731
+            want = {
+                "Music/Music Library.musiclibrary/Library.musicdb":
+                    "app_data",
+                "Music/Music Library.musiclibrary/sentinel": "app_data",
+                "Music/iTunes Library.itl": "app_data",
+                "Music/Media.localized/.Media Preferences.plist":
+                    "app_data",
+                "Music/Media.localized/.localized/en.strings": "os_junk"}
+            got = {r: k(r) for r in want}
+            outside = [p for p in kinds if not p.startswith("Library/")]
+            return (all(rc == 0 for rc, _ in t["steps"]) and got == want
+                    and not outside,
+                    "steps %s; kinds %s; outside the folder %s" % (
+                        [rc for rc, _ in t["steps"]],
+                        {r: v for r, v in got.items() if v != want[r]},
+                        outside[:2]))
+        record("SF", "census: the Music app's files are app data, not music",
+               sf_census_kinds)
+
+        def sf_slash():
+            rc, text, sh = sf_plan("sf1")
+            row = sf_row(sh, "The Testers/Show 1_2_3/01 Opener.flac")
+            two = sf_row(sh, "The Testers/Show 4_5_6/01 Closer.flac")
+            loose = [sf_row(sh, "loose-a.flac"), sf_row(sh, "loose-b.flac")]
+            copied = {}
+            for f in [row, two] + loose:
+                if f.get("status") == "copy":
+                    copied[f["sha256"]] = copied.get(f["sha256"], 0) + 1
+            return (rc == 0 and row.get("dest_path") ==
+                    "The Testers/Show 1_2_3/01 Opener.flac"
+                    and two.get("dest_path") ==
+                    "The Testers/Show 4_5_6/01 Closer.flac"
+                    and sorted(copied.values()) == [1, 1]
+                    and all(f.get("status") == "duplicate" for f in loose),
+                    "rc %s; dest %s, %s; loose %s; copies per recording %s"
+                    % (rc, row.get("dest_path"), two.get("dest_path"),
+                       [f.get("status") for f in loose], copied))
+        record("SF", "a / in a tag stays in one folder; loose copies of two "
+               "albums are copied once", sf_slash)
+
+        def sf_split_quality():
+            # a bonus track the keeper lacks: MP3 in the second-ranked copy,
+            # FLAC in the third. Same audio is copied once; different audio,
+            # both, so the FLAC is never dropped for the MP3
+            sys.path.insert(0, PKG)
+            import identity as Id
+            rec_of = {"k1": "R1", "m1": "R2", "f1": "R2", "c1": "R2"}
+            group_of = {"k1": "R1#0", "m1": "R2#0", "f1": "R2#1",
+                        "c1": "R2#0"}
+            rungs = {"R1#0": 1, "R2#0": 1, "R2#1": 1}
+            maps = (rec_of, group_of, rungs, set())
+            d, u = Id.split_cluster(["k1"], [["m1"], ["f1"]], maps)
+            d2, u2 = Id.split_cluster(["k1"], [["m1"], ["c1"]], maps)
+            return (u == ["f1", "m1"] and d == []
+                    and u2 == ["m1"] and [x["track"] for x in d2] == ["c1"]
+                    and d2[0]["of"] == "m1" and d2[0]["rung"] == 1,
+                    "lossy then lossless: dups %s unique %s; same audio: "
+                    "dups %s unique %s" % (d, u, d2, u2))
+        record("SF", "a track the keeper lacks keeps its better copy",
+               sf_split_quality)
+
+        def sf_spelling():
+            rc, text, sh = sf_plan("sf1")
+            a = sf_row(sh, "Bjorn Testsson/Quiet Album/01 Hush.flac")
+            b = sf_row(sh, "Bj\u00f6rn Testsson/Loud Album/01 Roar.flac")
+            one = (a.get("dest_path", "").split("/")[0] ==
+                   b.get("dest_path", "").split("/")[0] ==
+                   "Bj\u00f6rn Testsson")
+            # a later plan meets the spelling already on the destination
+            have = os.path.join(sfnas, "Bjorn Testsson")
+            os.makedirs(have)
+            try:
+                rc2, _t, sh2 = sf_plan("sf2")
+            finally:
+                os.rmdir(have)
+            b2 = sf_row(sh2, "Bj\u00f6rn Testsson/Loud Album/01 Roar.flac")
+            copy_b2 = next((c for c in sh2.get("copies", [])
+                            if c["source_path"] == b2.get("path")), {})
+            return (rc == 0 and one and rc2 == 0
+                    and b2.get("dest_path", "").startswith("Bjorn Testsson/")
+                    and "on the destination" in copy_b2.get(
+                        "rename_reason", ""),
+                    "rc %s %s; plan 1: %s | %s; plan 2: %s (%s)" % (
+                        rc, rc2, a.get("dest_path"), b.get("dest_path"),
+                        b2.get("dest_path"), copy_b2.get("rename_reason")))
+        record("SF", "one folder per artist, whatever the accents",
+               sf_spelling)
+
+        def sf_adoption():
+            rc, text, sh = sf_plan("sf1")
+            st = lambda rel: sf_row(sh, rel).get("status")  # noqa: E731
+            why = lambda rel: sf_row(sh, rel).get("reason", "")  # noqa
+            return (st("Documents/private notes.docx") == "skipped"
+                    and "album's own" in why("Documents/private notes.docx")
+                    and st("Music/Music Library.musiclibrary/Library.musicdb")
+                    == "skipped"
+                    and "app data" in why(
+                        "Music/Music Library.musiclibrary/Library.musicdb")
+                    and st("The Testers/Show 1_2_3/scans/back.jpg") == "copy"
+                    and st("The Testers/Show 1_2_3/extras/deep/deep.jpg")
+                    == "skipped",
+                    "docx %s; musicdb %s; scans %s; deep %s" % (
+                        st("Documents/private notes.docx"),
+                        st("Music/Music Library.musiclibrary/Library.musicdb"),
+                        st("The Testers/Show 1_2_3/scans/back.jpg"),
+                        st("The Testers/Show 1_2_3/extras/deep/deep.jpg")))
+        record("SF", "only an album's own files go with it; documents and "
+               "app data stay", sf_adoption)
+
+        def sf_quality_192k():
+            t = sf_tree()
+            row = next((r for r in t["quality"]
+                        if r["path"].endswith("01 Air.flac")), {})
+            return (bool(row) and not row.get("error"),
+                    "row %s" % ({k: row.get(k) for k in ("error",)}
+                                if row else "missing"))
+        record("SF", "quality measures 192 kHz audio", sf_quality_192k)
+
+        def sf_retire_scope():
+            sys.path.insert(0, PKG)
+            import retire as Rt
+            t = sf_tree()
+            vd = os.path.join(sfout, "volumes", sf_vid)
+            scope = Rt.census_scope(vd)
+            later = os.path.join(sfs, "added later.txt")
+            with open(later, "w") as fh:
+                fh.write("outside the folder")
+            inside = os.path.join(lib, "added inside.txt")
+            with open(inside, "w") as fh:
+                fh.write("inside the folder")
+            try:
+                diffs = Rt.drive_differences(sfs, t["census"], scope)
+            finally:
+                os.remove(later)
+                os.remove(inside)
+            paths = [p for p, _ in diffs]
+            return (scope == "Library"
+                    and paths == ["Library/added inside.txt"],
+                    "scope %r; differences %s" % (scope, paths))
+        record("SF", "retire-check reads only the folder the census listed",
+               sf_retire_scope)
+
+        def sf_cli_folder():
+            t = sf_tree()
+            proj = os.path.join(sfdir, "cliproj")
+            os.makedirs(proj, exist_ok=True)
+            sf_map2 = dict(sf_map, **{proj: "vol-test-SC"})
+            with open(os.path.join(proj, "cratedigger.json"), "w") as fh:
+                json.dump({"mode": "library", "output": "output",
+                           "volumes": [{"id": sf_vid, "alias": "stick",
+                                        "role": "source",
+                                        "last_mount": sfs}]}, fh)
+            env = dict(os.environ, PYTHONIOENCODING="utf-8",
+                       PYTHONPATH=os.path.abspath(os.path.join(PKG,
+                                                               os.pardir)),
+                       CRATEDIGGER_VOLUME_MAP=json.dumps(sf_map2))
+
+            def cd(*a):
+                p = subprocess.run([sys.executable, "-m", "cratedigger"]
+                                   + list(a), cwd=proj, env=env,
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+                return p.returncode, p.stdout.decode("utf-8", "replace")
+            r1, t1 = cd("census", "--volume", "stick", "--folder", lib)
+            r2, t2 = cd("scan", "--volume", "stick")
+            vd = os.path.join(proj, "output", "volumes", sf_vid)
+            listed = jsonl(os.path.join(vd, "census.jsonl"))
+            probed = jsonl(os.path.join(vd, "raw_probe.jsonl"))
+            out_c = [r["path"] for r in listed
+                     if not r["path"].startswith("Library/")]
+            out_p = [r["path"] for r in probed
+                     if not r["path"].startswith("Library/")]
+            return (r1 == 0 and r2 == 0 and listed and probed
+                    and not out_c and not out_p,
+                    "census rc %s, scan rc %s; outside the folder: census "
+                    "%s, scan %s; %s" % (r1, r2, out_c[:2], out_p[:2],
+                                         (t1 + t2).strip()[-160:]))
+        record("SF", "census --folder, and scan keeps to that folder",
+               sf_cli_folder)
+
+        def sf_spelled_on():
+            sys.path.insert(0, PKG)
+            import volumes as Vo
+            disk = {"/", "/Users", "/Users/me", "/Users/me/Music",
+                    "/System/Volumes/Data/Users/me/Music",
+                    "/System/Volumes/Data/Users/me"}
+            ex = disk.__contains__
+            same = lambda a, b: True          # noqa: E731
+            differ = lambda a, b: False       # noqa: E731
+            m = "/System/Volumes/Data"
+            got = [
+                Vo.spelled_on("/Users/me/Music", m, True, ex, same),
+                Vo.spelled_on("/Users/me/out/new", m, True, ex, same),
+                Vo.spelled_on("/Users/me/Music", m, True, ex, differ),
+                Vo.spelled_on("/Users/me/Music", m, False, ex, same),
+                Vo.spelled_on(m + "/Users/me/Music", m, True, ex, same)]
+            want = [m + "/Users/me/Music", m + "/Users/me/out/new", None,
+                    None, m + "/Users/me/Music"]
+            live = "not macOS"
+            if sys.platform == "darwin" and os.path.isdir(m):
+                # a real temporary folder, through its firmlink: the output
+                # beside it is on the drive being read, and is refused
+                here = os.path.realpath(sfdir)
+                on = Vo.spelled_on(here, m)
+                saved = os.environ.pop("CRATEDIGGER_VOLUME_MAP", None)
+                try:
+                    Vo.open_volume(on or here, None,
+                                   os.path.join(here, "out"))
+                    live = "output beside the source was allowed"
+                except SystemExit as e:
+                    live = ("refused" if "volume being read" in str(e)
+                            else "exit: %s" % e)
+                finally:
+                    if saved is not None:
+                        os.environ["CRATEDIGGER_VOLUME_MAP"] = saved
+                if not (on and os.path.samefile(on, here)):
+                    live = "not resolved: %r" % on
+            return (got == want and live in ("refused", "not macOS"),
+                    "%s; live: %s" % ("ok" if got == want else got, live))
+        record("SF", "macOS: a home folder is on its Data volume, and output "
+               "beside it is refused", sf_spelled_on)
     finally:
         for d in ("fixture", "again", "ro", "remount", "driveC"):
             path = os.path.join(tmp, d)

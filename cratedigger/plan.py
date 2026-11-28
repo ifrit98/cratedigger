@@ -149,6 +149,57 @@ def safe_component(name):
     return new, why
 
 
+SEP = re.compile(r"[\\/]")
+COMPANION = ("image", "sidecar", "playlist")
+
+
+def fold_name(name):
+    """NAME without accents or case: where two spellings of one name meet."""
+    d = unicodedata.normalize("NFKD", name)
+    return "".join(c for c in d if not unicodedata.combining(c)).casefold()
+
+
+def spellings(counts, existing):
+    """{folded name: the spelling to use}. COUNTS is {spelling: releases};
+    EXISTING, the destination's top-level folder names, wins, so drives
+    planned at different times meet in one folder. Otherwise the spelling
+    with the most accented letters, then the most releases."""
+    best = {}
+    for name in existing:
+        best.setdefault(fold_name(name), (2, 0, 0, name))
+    for name, n in counts.items():
+        key = (1, sum(1 for c in name if ord(c) > 127), n, name)
+        k = fold_name(name)
+        if best.get(k, (0,))[0] < 2 and key > best.get(k, (0,)):
+            best[k] = key
+    return {k: v[3] for k, v in best.items()}
+
+
+def top_folders(mount):
+    """The destination's top-level folders, read only; [] if unreadable."""
+    try:
+        return sorted(n for n in os.listdir(mount)
+                      if not n.startswith((".", "_"))
+                      and os.path.isdir(os.path.join(mount, n)))
+    except OSError:
+        return []
+
+
+def adoptable(path, kind, rel, containers):
+    """Whether a file that isn't audio is copied with album REL, the
+    deepest album folder above it. Only an album's own files go with it: a
+    drive root, or a folder that holds other albums, doesn't hand its
+    documents and photos to whichever album sits there."""
+    here = os.path.dirname(path) == rel["path"]
+    if rel["path"] in containers:
+        return here and kind in COMPANION
+    if here:
+        return True
+    inner = path[len(rel["path"]) + 1:] if rel["path"] else path
+    return (rel["path"] != "" and inner.count("/") == 1
+            and kind in COMPANION)
+
+
 def shorten(name, limit, original):
     """NAME cut to LIMIT characters with a short hash of ORIGINAL."""
     stem, ext = os.path.splitext(name)
@@ -591,6 +642,11 @@ def build_plan(args):
             if kind == "os_junk":
                 row["status"], row["reason"] = "skipped", \
                     "operating-system file"
+            elif kind == "app_data" and t is None:
+                row["status"], row["reason"] = "skipped", (
+                    "app data: the Music or iTunes app's own library "
+                    "files, not music. Its playlists and play counts stay "
+                    "on this drive")
             elif t is not None:
                 row["release_id"] = t["release_id"]
                 if t["track_id"] in dup_of:
@@ -617,11 +673,26 @@ def build_plan(args):
     # files in an album folder go with the album when any of it is copied;
     # a container release (a disc image and its cue) has no tracks
     later = []
+    containers = defaultdict(set)   # album folders that hold other albums
+    for vid, fs in folders.items():
+        for f in fs:
+            d = f
+            while d:
+                d = os.path.dirname(d)
+                if d in fs:
+                    containers[vid].add(d)
     for row, audio in pending:
         vid = row["volume_id"]
         rel = release_of_file(row["path"], folders[vid])
         if audio:
             row["note"] = "audio the scan did not catalogue"
+        if rel is not None and not audio and not adoptable(
+                row["path"], row["kind"], rel, containers[vid]):
+            row["status"], row["reason"] = "skipped", (
+                "not an album's own file (%s): it is outside the album "
+                "folders, or in a folder that holds other albums" %
+                row["kind"])
+            continue
         if rel is None:
             if audio:
                 intents.append((None, row))
@@ -661,6 +732,20 @@ def build_plan(args):
         blockers.append("%d files were not classified" % len(unclassified))
     at = {(f["volume_id"], f["path"]): f for f in files}
 
+    # ---- one spelling per artist and composer, across drives and plans
+    dest_mount = volumes.where(dest["id"], [dest.get("last_mount")])
+    existing = top_folders(dest_mount) if dest_mount else []
+    seen_names = defaultdict(set)
+    for rel, _row in intents:
+        if rel is None:
+            continue
+        vals, _src = album_values(rel, data[rel["volume_id"]]["probe"])
+        for k in ("album_artist", "composer"):
+            if vals.get(k):
+                seen_names[SEP.sub("_", vals[k])].add(rel["release_id"])
+    spelled = spellings({n: len(r) for n, r in seen_names.items()},
+                        existing)
+
     # ---- second pass: where each copied file goes
     placer = Placer()
     rel_dirs = {}
@@ -675,6 +760,22 @@ def build_plan(args):
             return rel_dirs[rel["release_id"]]
         vid = rel["volume_id"]
         vals, src = album_values(rel, data[vid]["probe"])
+        tag_why = []
+        for k in ("album_artist", "album", "composer"):
+            v = vals.get(k)
+            if v and SEP.search(v):
+                vals[k] = SEP.sub("_", v)
+                tag_why.append("%s %r: / and \\ replaced with _, so it "
+                               "stays one folder" % (k.replace("_", " "), v))
+            if k != "album" and vals.get(k):
+                want = spelled.get(fold_name(vals[k]), vals[k])
+                if want != vals[k]:
+                    tag_why.append(
+                        "%s spelled %r, as %s" % (
+                            k.replace("_", " "), want,
+                            "on the destination" if want in existing
+                            else "on other albums"))
+                    vals[k] = want
         need = [k for k in ("album_artist", "album", "composer")
                 if "{%s}" % k in album_t]
         missing = [k for k in need if not vals.get(k)]
@@ -693,6 +794,8 @@ def build_plan(args):
                 for k in ("album_artist", "album", "year", "composer")
                 if k in src and "{%s}" % k in album_t)
         parts, why = placer.album(rel["release_id"], raw)
+        if rel["release_id"] not in unsorted:
+            why = tag_why + why
         rel_dirs[rel["release_id"]] = (parts, why, placed, vals)
         return rel_dirs[rel["release_id"]]
 
@@ -799,7 +902,7 @@ def build_plan(args):
         blockers.append("%d catalogued files are not in the census -- run "
                         "the census again" % len(missing))
     planned = sum(c["size"] or 0 for c in copies)
-    mount = volumes.where(dest["id"], [dest.get("last_mount")])
+    mount = dest_mount
     free = free_space(mount) if mount else None
     fits = free is not None and planned * (1 + SPARE) <= free
     if mount is None:
@@ -846,6 +949,7 @@ def build_plan(args):
         "layout": layout,
         "destination": {"volume_id": dest["id"], "alias": alias[dest["id"]],
                         "connected": mount is not None, "mount": mount,
+                        "top_folders_seen": existing,
                         "free_bytes": free, "bytes_planned": planned,
                         "fits_with_5_percent_spare": fits},
         "sources": [v["id"] for v in sources],

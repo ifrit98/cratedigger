@@ -93,9 +93,17 @@ def bands_for(rate):
     return BANDS_LOW + (BANDS_HIGH if high else ())
 
 
+def accuracy_for(rate):
+    """firequalizer's accuracy in Hz. Its FFT is about RATE / accuracy
+    samples, and ffmpeg refuses one past 2^16 ("too small accuracy"), which
+    2 Hz exceeds above 96 kHz. Bands are kHz wide, so 4 Hz loses nothing."""
+    return max(2, -(-int(rate or 0) // 48000))
+
+
 def graph(rate):
     """The -filter_complex for one window, and its output labels."""
     bands = bands_for(rate)
+    acc = accuracy_for(rate)
     parts = ["[0:a:0]asplit=2[raw][m]",
              # the bit-depth branch must see the decoded samples: the band
              # filters want float, and lavfi would convert before asplit
@@ -107,9 +115,9 @@ def graph(rate):
     for name, lo, hi in bands:
         parts.append(
             "[i%s]firequalizer=gain='if(between(f\\,%d\\,%d)\\,0\\,-150)':"
-            "delay=0.04:accuracy=2:wfunc=nuttall,astats@%s="
+            "delay=0.04:accuracy=%d:wfunc=nuttall,astats@%s="
             "measure_perchannel=none:measure_overall=RMS_level[o%s]"
-            % (name, lo, hi, name, name))
+            % (name, lo, hi, acc, name, name))
     return ";".join(parts), ["bits"] + [b[0] for b in bands]
 
 

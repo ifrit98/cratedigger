@@ -57,7 +57,7 @@ restore record. It is also written to every folder under `records` in
 | `files.csv` | every file the census found on every source drive, once: `status` is `copy`, `duplicate` or `skipped`, with the `reason`; its `sha256` and `audio_md5`; for a copy its `dest_path`, for a duplicate its keeper and the keeper's `keeper_dest_path` and `keeper_sha256` |
 | `copies.csv` | each file to place on the destination: source drive and path, `dest_path`, `sha256` and size, `placed_by` (which tags placed the album, or why it went to `_Unsorted`), and `renamed` with `rename_reason` for every change to a name |
 | `duplicates.csv` | each file not copied because its keeper is: the keeper, its destination, the rung and who confirmed it (`duplicates_decisions.csv`, or preselected) |
-| `plan.json` | the inputs and their SHA-256, counts, bytes against the destination's free space, the record folders, and `executable` with `not_executable_because` |
+| `plan.json` | the inputs and their SHA-256, counts, bytes against the destination's free space, the destination's top-level folders it matched artist spellings against, the record folders, and `executable` with `not_executable_because` |
 | `SHA256SUMS.txt` | the SHA-256 of each of the above; `sha256sum -c SHA256SUMS.txt` checks a copy without cratedigger |
 
 A repair plan (`plan/repair-<alias>-<time>/`, written by `verify`) has the

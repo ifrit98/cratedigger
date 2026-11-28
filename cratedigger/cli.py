@@ -552,11 +552,28 @@ def volumes_add(args):
     print(f"wrote {p}")
 
 
+def census_root(cfg, v, mount):
+    """The folder the drive's census listed: the mount, or with
+    `census --folder` that folder, spelled under the mount."""
+    path = os.path.join(volume_dir(cfg, v["id"]), "census.summary.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            sub = json.load(fh).get("root") or ""
+    except (OSError, ValueError):
+        sub = ""
+    return os.path.join(mount, *sub.split("/")) if sub else mount
+
+
 def cmd_census(args):
     cfg = load_config()
     v, mount = connected_volume(cfg, args.volume)
     out = os.path.join(volume_dir(cfg, v["id"]), "census.jsonl")
-    argv = ["--root", mount, "--volume", v["id"], "--out", out,
+    root = mount
+    if args.folder:
+        root = os.path.abspath(os.path.expanduser(args.folder))
+        print(f"listing only {root}: retire-check will vouch for this "
+              "folder, not the whole drive")
+    argv = ["--root", root, "--volume", v["id"], "--out", out,
             "--workers", str(args.workers)]
     if args.sniff:
         argv.append("--sniff")
@@ -610,7 +627,10 @@ def cmd_scan(args):
         v, mount = connected_volume(cfg, volume)
         vdir = volume_dir(cfg, v["id"])
         os.makedirs(vdir, exist_ok=True)
-        argv = ["--root", mount, "--volume", v["id"],
+        root = census_root(cfg, v, mount)
+        if getattr(args, "folder", None):
+            root = os.path.abspath(os.path.expanduser(args.folder))
+        argv = ["--root", root, "--volume", v["id"],
                 "--out", os.path.join(vdir, "raw_probe.jsonl"),
                 "--workers", str(args.workers or 2)]
         if from_census:
@@ -1173,6 +1193,8 @@ def build_parser():
 
     p = sub.add_parser("census", help="list every file on a registered drive")
     p.add_argument("--volume", required=True, metavar="ALIAS")
+    p.add_argument("--folder", metavar="PATH",
+                   help="list only this folder on the drive")
     p.add_argument("--sniff", action="store_true",
                    help="read 16 bytes of unknown files to find audio")
     p.add_argument("--workers", type=int, default=2)
@@ -1201,6 +1223,9 @@ def build_parser():
                    help="scan a registered drive instead of the library")
     p.add_argument("--from-census", action="store_true",
                    help="with --volume: use its census as the file list")
+    p.add_argument("--folder", metavar="PATH",
+                   help="with --volume: only this folder (default: the "
+                        "folder its census listed)")
     p.set_defaults(fn=cmd_scan)
 
     sub.add_parser("build", help="derive the manifest").set_defaults(

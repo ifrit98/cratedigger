@@ -17,7 +17,10 @@ recycle bin can hold music; its row says it was not walked.
 A row carries "sniff" only when --sniff read it: the format found, or null.
 
 Kinds: audio, sidecar, container, archive, video, image, playlist, os_junk,
-other. The summary (counts and bytes by kind and extension, unknown
+app_data, other. app_data is the Music or iTunes app's own library: its
+databases, the files inside a `.musiclibrary` bundle, and app preference
+lists. Finder's translations of a folder's name (`.localized/*.strings`)
+are os_junk. The summary (counts and bytes by kind and extension, unknown
 extensions, unreadable files) is printed and saved beside the census as
 census.summary.json. More than 0.1% unreadable means: image the drive
 before going further.
@@ -58,6 +61,9 @@ JUNK_DIRS = {"System Volume Information", "$RECYCLE.BIN", "RECYCLER",
              ".Spotlight-V100", ".Trashes", ".fseventsd", ".TemporaryItems",
              ".DocumentRevisions-V100"}
 JUNK_DIRS_LOWER = {d.lower() for d in JUNK_DIRS}
+APP_EXT = {".musicdb", ".itdb", ".itl", ".itc", ".itc2", ".plist"}
+APP_FILES = {"itunes library.xml", "itunes music library.xml"}
+APP_BUNDLES = (".musiclibrary",)
 
 # First bytes of audio formats, for files whose extension says nothing.
 MAGIC = (
@@ -130,10 +136,17 @@ def ext_of(name):
     return os.path.splitext(n)[1]
 
 
-def kind_of(name):
+def kind_of(name, folders=()):
+    """The kind of file NAME, in FOLDERS (its path's folder names)."""
     if is_os_junk(name):
         return "os_junk"
     ext = ext_of(name)
+    if folders and folders[-1] == ".localized" and ext == ".strings":
+        return "os_junk"
+    if ext not in AUDIO_EXT and (
+            ext in APP_EXT or name.lower() in APP_FILES
+            or any(f.lower().endswith(APP_BUNDLES) for f in folders)):
+        return "app_data"
     if ext == ".iso.wv" or ext in CONTAINER_EXT:
         return "container"
     for kind, exts in (("audio", AUDIO_EXT), ("sidecar", SIDECAR_EXT),
@@ -194,7 +207,8 @@ def walk(root, base):
         dirnames[:] = keep
         for fn in sorted(filenames):
             full = os.path.join(dirpath, fn)
-            row = {"path": rel(full), "ext": ext_of(fn), "kind": kind_of(fn)}
+            row = {"path": rel(full), "ext": ext_of(fn),
+                   "kind": kind_of(fn, rel(dirpath).split("/"))}
             try:
                 st = os.lstat(full)
                 row["size"] = st.st_size
@@ -305,7 +319,7 @@ def main():
     vid, mount, root_rel = info["volume_id"], info["mount"], info["subroot"]
 
     base = volumes.long_path(os.path.realpath(mount))
-    walk_root = volumes.long_path(os.path.realpath(root))
+    walk_root = volumes.long_path(os.path.realpath(info["root"]))
     t0 = time.time()
     rows = []
     for row in walk(walk_root, base):

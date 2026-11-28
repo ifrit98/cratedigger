@@ -278,7 +278,7 @@ def main():
         mount, subroot = info["mount"], info["subroot"]
         VOLUME = args.volume
         BASE = volumes.long_path(os.path.realpath(mount))
-        ROOT = volumes.long_path(os.path.realpath(ROOT))
+        ROOT = volumes.long_path(os.path.realpath(info["root"]))
         print("volume %s at %s%s" % (VOLUME, mount,
                                      ", folder " + subroot if subroot else ""),
               flush=True)
