@@ -296,7 +296,8 @@ listed in `plan.json` and treated as undecided.
 (`layout` in `cratedigger.json`), and file names are kept. The album artist
 and title are used only when every track's tags agree; the album artist falls
 back to the artist when every track has the same one. Otherwise the album
-goes to `_Unsorted/<drive alias>/<its folder>/` for you to place. A `/` or
+goes to `_Unsorted/<drive alias>/<its folder>/` for you to place, the
+folder's path below what the census listed (the drive, or `--folder`). A `/` or
 `\` in a tag becomes `_`, so `Live 1/2/03` stays one folder. One artist gets
 one folder, however its tags spell the accents or case: the spelling
 already at the top of the NAS, else the one with the most accented

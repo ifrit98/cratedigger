@@ -40,8 +40,11 @@ Layout: "layout" in cratedigger.json, by default
 the tags, never guessed: an album artist or album title is used only when
 every track carries the same one (the album artist falls back to the artist
 when every track has the same artist). An album without them goes to
-_Unsorted/{volume_alias}/{original_folder}/. File names are kept, made safe
-for NTFS, exFAT and SMB only where needed, and every change is logged.
+_Unsorted/{volume_alias}/{original_folder}/. original_folder is the folder's
+path below what the census listed: the drive's root, or the --folder given
+to census, so a home folder's path doesn't become part of the library's.
+File names are kept, made safe for NTFS, exFAT and SMB only where needed,
+and every change is logged.
 """
 import argparse
 import csv
@@ -173,6 +176,16 @@ def spellings(counts, existing):
         if best.get(k, (0,))[0] < 2 and key > best.get(k, (0,)):
             best[k] = key
     return {k: v[3] for k, v in best.items()}
+
+
+def census_scope(vdir):
+    """The folder the census listed, relative to the drive: "" for all."""
+    try:
+        with open(os.path.join(vdir, "census.summary.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh).get("root") or ""
+    except (OSError, ValueError):
+        return ""
 
 
 def top_folders(mount):
@@ -542,6 +555,7 @@ def build_plan(args):
             sys.exit("refusing: %s is not a census of %s" % (cen, vid))
         hpath = os.path.join(vdir, "hashes.jsonl")
         data[vid] = {
+            "scope": census_scope(vdir),
             "census": rows,
             "probe": rowstore.read_by_path(mv["probe"]),
             "hashes": rowstore.read_by_path(hpath),
@@ -755,6 +769,13 @@ def build_plan(args):
         return (0 if rel["release_id"] in keepers else 1,
                 order.get(rel["volume_id"], 99), rel["path"])
 
+    def below(vid, path):
+        """PATH below the folder the census of VID listed."""
+        top = data[vid]["scope"]
+        if top and (path + "/").startswith(top + "/"):
+            return path[len(top) + 1:]
+        return path
+
     def album_dir(rel):
         if rel["release_id"] in rel_dirs:
             return rel_dirs[rel["release_id"]]
@@ -781,13 +802,13 @@ def build_plan(args):
         missing = [k for k in need if not vals.get(k)]
         if missing:
             raw = ["_Unsorted", alias[vid]] + \
-                [p for p in rel["path"].split("/") if p]
+                [p for p in below(vid, rel["path"]).split("/") if p]
             placed = ("_Unsorted: no %s every track agrees on"
                       % " or ".join(m.replace("_", " ") for m in missing))
             unsorted.add(rel["release_id"])
         else:
             vals["volume_alias"] = alias[vid]
-            vals["original_folder"] = rel["path"]
+            vals["original_folder"] = below(vid, rel["path"])
             raw = [p for p in fill(album_t, vals).split("/") if p]
             placed = "layout: " + "; ".join(
                 "%s from %s" % (k.replace("_", " "), src[k])
@@ -808,7 +829,7 @@ def build_plan(args):
             raw_album = ["_Unsorted", alias[vid]]
             parts, why = placer.album("loose:" + vid, raw_album)
             placed = "_Unsorted: not in an album folder"
-            sub = row["path"].split("/")
+            sub = below(vid, row["path"]).split("/")
             vals = {}
         else:
             parts, why, placed, vals = album_dir(rel)

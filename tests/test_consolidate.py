@@ -3456,6 +3456,7 @@ def main():
             song("Bj\u00f6rn Testsson/Loud Album/01 Roar.flac", 904,
                  artist="Bj\u00f6rn Testsson", album="Loud Album",
                  title="Roar", track="1")
+            song("Odds/Untagged/01 Thing.flac", 907, title="Thing")
             song("Hi Res Testers/High Album/01 Air.flac", 905, rate=192000,
                  artist="Hi Res Testers", album="High Album", title="Air",
                  track="1")
@@ -3615,6 +3616,15 @@ def main():
                         b2.get("dest_path"), copy_b2.get("rename_reason")))
         record("SF", "one folder per artist, whatever the accents",
                sf_spelling)
+
+        def sf_unsorted_below_folder():
+            rc, text, sh = sf_plan("sf1")
+            row = sf_row(sh, "Odds/Untagged/01 Thing.flac")
+            return (rc == 0 and row.get("dest_path") ==
+                    "_Unsorted/stick/Odds/Untagged/01 Thing.flac",
+                    "rc %s; %s" % (rc, row.get("dest_path")))
+        record("SF", "_Unsorted keeps the path below the folder the census "
+               "listed", sf_unsorted_below_folder)
 
         def sf_adoption():
             rc, text, sh = sf_plan("sf1")
