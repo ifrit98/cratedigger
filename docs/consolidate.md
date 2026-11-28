@@ -146,7 +146,22 @@ stored with the flag, so a threshold can be changed (`quality_thresholds`
 in `cratedigger.json`) without measuring again. A flag only lowers a copy's
 rank where another copy exists. It never removes a file.
 
-## 6. Merge and find duplicates
+## 6. Fingerprint it (optional)
+
+```bash
+cratedigger fingerprint --volume old-laptop
+```
+
+Stores a raw Chromaprint fingerprint of the first two minutes of every
+audio file, so the merge can match one recording across formats: a FLAC and
+its MP3. It needs `fpcalc` (`winget install AcoustID.Chromaprint`, `brew
+install chromaprint` or `apt install libchromaprint-tools`) and uses no
+network. Without it, a lossy copy of an album is left for review and
+nothing is preselected. Tracks under about 5 seconds can't be matched this
+way; those under 3 seconds are listed as too short. A stopped run resumes
+like the checksum pass.
+
+## 7. Merge and find duplicates
 
 ```bash
 cratedigger build
@@ -164,7 +179,7 @@ same music, strongest evidence first:
 |---|---|---|
 | 1 | same bytes (SHA-256) | certain |
 | 2 | same decoded audio | certain |
-| 3 | same recording in another format (Chromaprint, once available) | high, reviewed |
+| 3 | same recording in another format (Chromaprint similarity 0.90 or more, lengths within 2 s) | high, reviewed |
 | 4 | same number of tracks, each within 5 s | review only |
 | 5 | same album title | review only |
 

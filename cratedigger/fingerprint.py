@@ -110,6 +110,137 @@ def fingerprint_one(fpcalc, path, timeout=120):
             "fingerprint": d["fingerprint"]}
 
 
+# --------------------------------------------------------------------------
+# --volume: raw fingerprints for the identity ladder (rung 3)
+#
+# The form above is compressed for AcoustID; comparing two recordings needs
+# the raw integers, so --volume stores those instead, one row per audio file
+# in the volume's probe, beside it as fingerprints.jsonl. Rows are appended
+# as they finish and the run resumes like hashes.py (rowstore). fpcalc
+# fingerprints the first LENGTH seconds only, so rung 3 compares openings.
+
+VOLUME_VERSION = 1
+LENGTH = 120
+STOP_ENV = "CRATEDIGGER_TEST_FP_STOP_AFTER"     # tests: die after N rows
+
+
+def fpcalc_version(fpcalc):
+    try:
+        out = subprocess.run([fpcalc, "-version"], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    words = out.decode("utf-8", "replace").split()
+    # "fpcalc version 1.6.2 (FFmpeg ...)"
+    return words[2] if len(words) > 2 and words[1] == "version" else None
+
+
+def fingerprint_raw(task):
+    full, rel, vid, p, fpcalc, version, timeout = task
+    import identity
+    row = {"path": rel, "volume_id": vid, "kind": "audio",
+           "size": p.get("size"), "mtime": p.get("mtime"),
+           "fpcalc": version}
+    try:
+        proc = subprocess.run(
+            [fpcalc, "-raw", "-json", "-length", str(LENGTH), full],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        row["error"] = "fpcalc timed out"
+        return row
+    except OSError as e:
+        row["error"] = "fpcalc failed: %s" % e
+        return row
+    msg = (proc.stderr or b"").decode("utf-8", "replace").strip()
+    if proc.returncode != 0:
+        if "Empty fingerprint" in msg:
+            # under about 3 seconds: nothing to compare, and never will be
+            row["skipped"] = "too short to fingerprint"
+        else:
+            row["error"] = msg.replace(full, rel)[:200] or \
+                "fpcalc exited %d" % proc.returncode
+        return row
+    try:
+        d = json.loads(proc.stdout.decode("utf-8", "replace"))
+        ints = [int(v) for v in d.get("fingerprint") or []]
+    except (ValueError, TypeError):
+        row["error"] = "fpcalc returned unparseable json"
+        return row
+    if not ints:
+        row["skipped"] = "too short to fingerprint"
+        return row
+    row.update({"duration": round(float(d.get("duration") or 0), 2),
+                "frames": len(ints),
+                "raw": identity.pack(ints)})     # masked to unsigned
+    return row
+
+
+def stage_volume(args):
+    import hashes
+    import identity  # noqa: F401  (fingerprint_raw packs with it)
+    import rowstore
+    import volumes
+    fpcalc = find_fpcalc(args.fpcalc)
+    if not fpcalc:
+        print("fpcalc not found -- rung 3 (same recording in another "
+              "format) is unavailable.\n")
+        print("  Windows:  winget install AcoustID.Chromaprint")
+        print("  macOS:    brew install chromaprint")
+        print("  Linux:    apt install libchromaprint-tools\n")
+        print("Without it, a lossy copy of an album is left for review.")
+        return 2
+    version = fpcalc_version(fpcalc)
+    out = os.path.abspath(args.out)
+    info = volumes.open_volume(os.path.abspath(args.root), args.volume, out)
+    vid = info["volume_id"]
+    base = volumes.long_path(os.path.realpath(info["mount"]))
+    if not args.probe or not os.path.exists(args.probe):
+        sys.exit("refusing: --volume needs the volume's raw_probe.jsonl "
+                 "(--probe)")
+    probe = hashes.read_probe(args.probe)
+    if any(r.get("volume_id") != vid for r in probe.values()):
+        sys.exit("refusing: %s is not a probe of %s" % (args.probe, vid))
+
+    rows = rowstore.load_rows(out, vid, VOLUME_VERSION)
+    todo, reused = [], 0
+    for rel in sorted(probe):
+        full = os.path.join(base, *rel.split("/"))
+        old = rows.get(rel)
+        if rowstore.reusable(old, full, args.retry_errors) \
+                and old.get("fpcalc") == version:
+            reused += 1
+            continue
+        if not rowstore.reusable(probe[rel], full):
+            rows[rel] = {"path": rel, "volume_id": vid, "kind": "audio",
+                         "error": "changed since it was scanned; run scan "
+                                  "again"}
+            continue
+        todo.append((full, rel, vid, probe[rel], fpcalc, version,
+                     args.timeout))
+    print("fpcalc %s: %s" % (version or "?", fpcalc))
+    print("volume %s at %s: %d audio files, %d already fingerprinted, %d to "
+          "do (%.2f GB)" % (vid, info["mount"], len(probe), reused,
+                            len(todo), rowstore.total_size(todo) / 1e9),
+          flush=True)
+    done = rowstore.run(out, vid, VOLUME_VERSION, rows, todo,
+                        fingerprint_raw, args.workers, STOP_ENV)
+    keep = {p: r for p, r in rows.items() if p in probe}
+    rowstore.compact(out, keep)
+    errors = [p for p, r in keep.items() if r.get("error")]
+    short = [p for p, r in keep.items() if r.get("skipped")]
+    rowstore.write_index(out, {
+        "version": VOLUME_VERSION, "volume_id": vid, "complete": True,
+        "fingerprinted": int(time.time()), "fpcalc": version,
+        "length": LENGTH,
+        "counts": {"files": len(probe), "done": done, "reused": reused,
+                   "too_short": len(short), "errors": len(errors)}})
+    print("done. %d fingerprinted, %d reused, %d too short, %d errors -> %s"
+          % (done, reused, len(short), len(errors), out))
+    for p in errors[:20]:
+        print("  error: %s: %s" % (p, keep[p]["error"]))
+    return 0
+
+
 def index_path(out):
     return out + ".index.json"
 
@@ -440,6 +571,15 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", required=True, help="music directory")
     ap.add_argument("--out", default="output/fingerprints.jsonl")
+    ap.add_argument("--volume", default=None,
+                    help="volume ID: store raw fingerprints of the files in "
+                         "its probe, for duplicate matching")
+    ap.add_argument("--probe", default=None,
+                    help="with --volume: its raw_probe.jsonl")
+    ap.add_argument("--workers", type=int, default=2,
+                    help="with --volume: parallel files")
+    ap.add_argument("--retry-errors", action="store_true",
+                    help="with --volume: try again the files that failed")
     ap.add_argument("--lookup", action="store_true",
                     help="stage 2: ask AcoustID to identify what was"
                          " fingerprinted")
@@ -451,6 +591,10 @@ def main():
     ap.add_argument("--fpcalc", default=None, help="path to the fpcalc binary")
     ap.add_argument("--key", default=None, help="AcoustID API key")
     args = ap.parse_args()
+    if args.volume:
+        if args.lookup:
+            sys.exit("--lookup works on a library folder, not --volume")
+        return stage_volume(args)
     return stage_lookup(args) if args.lookup else stage_fingerprint(args)
 
 

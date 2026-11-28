@@ -44,7 +44,7 @@ Under `output/volumes/<volume_id>/`, one folder per registered drive; see
 | `hashes.jsonl` | one row per file, sorted by path: `sha256`, and for audio `audio_md5`, `audio_md5_exact`, `ffmpeg`, `decoded_samples`, `flac_check`, `damaged` with its reasons, and decode errors. Field detail is at the top of `cratedigger/hashes.py` |
 | `hashes.jsonl.index.json` | when the checksum run finished, the ffmpeg version, and counts |
 | `quality.jsonl` | one row per lossless file: each window's band levels and effective bit depth, the flags and the values behind them. Field detail is at the top of `cratedigger/quality.py` |
-| `fingerprints.jsonl` | raw Chromaprint fingerprints for rung 3 of the duplicate ladder; format at the top of `cratedigger/identity.py`. Not written yet |
+| `fingerprints.jsonl` | raw Chromaprint fingerprints of the first 120 s of each audio file, for rung 3 of the duplicate ladder (`fingerprint --volume`); format at the top of `cratedigger/identity.py`. Tracks under about 3 s are listed as too short |
 
 Field-by-field detail is in [coltrane.md](coltrane.md) and
 [toolkit.md](toolkit.md).

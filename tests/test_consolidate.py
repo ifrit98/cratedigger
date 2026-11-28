@@ -44,6 +44,7 @@ BUILD = os.path.join(PKG, "build.py")
 CENSUS = os.path.join(PKG, "census.py")
 HASHES = os.path.join(PKG, "hashes.py")
 QUALITY = os.path.join(PKG, "quality.py")
+FINGERPRINT = os.path.join(PKG, "fingerprint.py")
 BUILD_PY = os.path.join(PKG, "build.py")
 
 
@@ -1234,11 +1235,133 @@ def main():
         record("M3", "case 3: retagged copy is a rung 2 duplicate",
                m3_rung("3", 2))
 
+        # ---- rung 3 on real audio: fingerprint.py --volume with fpcalc.
+        # ident_ab() above never sees fingerprints (vol_dir copies none), so
+        # its checks mean the same whether or not fpcalc is installed.
+        have_fpcalc = bool(shutil.which("fpcalc"))
+        printed = {}
+
+        def fingerprint_drive(letter, out=None, env_extra=None, extra=()):
+            out = out or os.path.join(work, "fp_%s.jsonl" % letter)
+            env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            env["CRATEDIGGER_VOLUME_MAP"] = json.dumps(base_map)
+            env.update(env_extra or {})
+            p = subprocess.run(
+                [sys.executable, FINGERPRINT, "--root", drive[letter],
+                 "--volume", vid[letter], "--probe", scan_drive(letter)[2],
+                 "--out", out] + list(extra),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+            return (p.returncode, {r["path"]: r for r in jsonl(out)}, out,
+                    p.stdout.decode("utf-8", "replace"))
+
+        def fingerprints_of(letter):
+            if not have_fpcalc:
+                raise Skip("fpcalc (Chromaprint) is not installed")
+            if letter not in printed:
+                printed[letter] = fingerprint_drive(letter)
+            return printed[letter]
+
+        def ident_ab_fp():
+            raws = []
+            for letter in "AB":
+                src = os.path.dirname(vol_dir(letter))
+                d = os.path.join(work, "vols_fp", vid[letter])
+                os.makedirs(d, exist_ok=True)
+                for f in ("raw_probe.jsonl", "hashes.jsonl", "quality.jsonl"):
+                    shutil.copyfile(os.path.join(src, f), os.path.join(d, f))
+                shutil.copyfile(fingerprints_of(letter)[2],
+                                os.path.join(d, "fingerprints.jsonl"))
+                raws.append(os.path.join(d, "raw_probe.jsonl"))
+            return build_identity(raws, "ABfp")
+
         def m3_case4():
-            raise Skip("rung 3 on real audio waits for fpcalc and "
-                       "fingerprint.py --volume; synthetic fingerprints "
-                       "are checked below")
+            sys.path.insert(0, PKG)
+            import identity as I
+            rc, lib, text, _ = ident_ab_fp()
+            got, rel, c = pair_rung(lib, "1", "4")
+            fake, frel, _ = pair_rung(lib, "1", "5")
+            if not c:
+                return False, "no cluster; %s" % text[-200:]
+            lossy = {release_of(lib, cases[k]["files"][0])["release_id"]
+                     for k in ("4", "5")}
+            d = I.duplicates_for(lib, c["id"], c["keeper"])
+            dup = {x["track"]: x["rung"] for x in d["duplicates"]}
+            tid = {(t["volume_id"], t["path"]): t["track_id"]
+                   for r in lib["releases"] for t in r["tracks"]}
+            want = [tid[(vid[k], f)] for case in ("4", "5")
+                    for k, f in cases[case]["files"]]
+            return (rc == 0 and got == 3 and rel == "same" and fake == 3
+                    and c["keeper"] not in lossy and c["preselect"] is True
+                    and all(dup.get(t) == 3 for t in want),
+                    "rung %s %s, fake rung %s, keeper %s, preselect %s, "
+                    "%d/%d duplicates at rung 3" % (
+                        got, rel, fake, c["keeper"] in lossy, c["preselect"],
+                        sum(1 for t in want if dup.get(t) == 3), len(want)))
         record("M3", "case 4: lossy copy is a rung 3 duplicate", m3_case4)
+
+        def m3_tracks_stay_apart():
+            # the three tracks of Album One are three recordings: rung 3
+            # must not merge them, and nothing unrelated joins the cluster
+            rc, lib, _, _ = ident_ab_fp()
+            ra = release_of(lib, cases["1"]["files"][0])
+            c = cluster_with(lib, ra["release_id"])
+            recs = {t["identity"]["recording"]
+                    for r in lib["releases"] if r["release_id"] in
+                    c["releases"] for t in r["tracks"]}
+            album = {release_of(lib, cases[k]["files"][0])["release_id"]
+                     for k in ("1", "2", "3", "4", "5")}
+            others = set(c["releases"]) - album
+            strays = [r["path"] for r in lib["releases"]
+                      if r["release_id"] in others
+                      and not any(t["path"] == cases["12"]["info"]
+                                  ["mislabelled"] for t in r["tracks"])]
+            return (len(recs) == 3 and not strays,
+                    "%d recordings; strays %s" % (len(recs), strays))
+        record("M3", "rung 3 keeps different recordings apart",
+               m3_tracks_stay_apart)
+
+        def m3_fp_rows():
+            sys.path.insert(0, PKG)
+            import identity as I
+            rc, rows, _, text = fingerprints_of("A")
+            orig = [rows.get(f, {}) for _k, f in cases["1"]["files"]]
+            ints = [v for r in orig if r.get("raw") for v in I.unpack(r["raw"])]
+            short = [r for r in rows.values()
+                     if r.get("skipped") == "too short to fingerprint"]
+            return (rc == 0 and all(r.get("frames", 0) >= 40 for r in orig)
+                    and all(r.get("fpcalc") for r in orig) and ints
+                    and min(ints) >= 0 and max(ints) <= 0xFFFFFFFF
+                    and len(short) >= 5,
+                    "rc %s; frames %s; %d too short" % (
+                        rc, [r.get("frames") for r in orig], len(short)))
+        record("M3", "fingerprints stored raw, unsigned; short tracks listed",
+               m3_fp_rows)
+
+        def m3_fp_resume():
+            rc0, _, full, _ = fingerprints_of("A")
+            part = os.path.join(work, "fp_A_resumed.jsonl")
+            rc1, rows1, _, _ = fingerprint_drive("A", out=part, env_extra={
+                "CRATEDIGGER_TEST_FP_STOP_AFTER": "3"})
+            rc2, _, _, text = fingerprint_drive("A", out=part)
+            with open(full, "rb") as a, open(part, "rb") as b:
+                same = a.read() == b.read()
+            return (rc1 == 3 and len(rows1) == 3 and rc2 == 0 and same
+                    and "3 already fingerprinted" in text,
+                    "stopped rc %s with %d rows; resumed rc %s; identical %s"
+                    % (rc1, len(rows1), rc2, same))
+        record("M3", "an interrupted fingerprint run resumes to the same "
+               "result", m3_fp_resume)
+
+        def m3_fp_missing():
+            out = os.path.join(work, "fp_missing.jsonl")
+            rc, _, _, text = fingerprint_drive(
+                "A", out=out, extra=["--fpcalc",
+                                     os.path.join(work, "no-fpcalc")])
+            return (rc == 2 and not os.path.exists(out)
+                    and "fpcalc not found" in text,
+                    "rc %s; wrote %s" % (rc, os.path.exists(out)))
+        record("M3", "without fpcalc, fingerprinting says so and writes "
+               "nothing", m3_fp_missing)
 
         def m3_without_fingerprints():
             # without fpcalc the lossy and fake copies of Album One can only

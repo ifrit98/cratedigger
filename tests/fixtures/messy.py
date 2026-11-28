@@ -12,7 +12,8 @@ Built for the consolidation work (M0 of the implementation plan). Every case
 the plan names is here, made with ffmpeg in seconds, so each milestone can
 be developed and proven before a real drive is plugged in:
 
-     1  drive A: a tidy FLAC album (white noise: content up to 22 kHz)
+     1  drive A: a tidy FLAC album (a seeded tune per track over white
+        noise: fingerprints apart, content up to 22 kHz)
      2  drive B: the same album, files renamed, bytes identical
      3  drive B: the same album retagged (bytes differ, audio identical)
      4  drive B: a lossy copy (MP3 320k; AAC if ffmpeg has no LAME)
@@ -40,6 +41,7 @@ Deterministic: noise is seeded, so a rebuild yields the same audio. Needs
 ffmpeg on PATH; standard library otherwise.
 """
 import os
+import random
 import shutil
 import stat
 import subprocess
@@ -53,6 +55,7 @@ if HERE not in sys.path:
 from dsf_writer import write_dsf, DSD64, DSD512  # noqa: E402
 
 SECONDS = 2
+TUNE_SECONDS = 8      # case 1's originals: long enough to fingerprint
 ALBUM_ONE = "Album One"
 ARTIST = "Fixture Artist"
 
@@ -88,6 +91,32 @@ def noise(out, seed, seconds=SECONDS, rate=44100, extra=(), tags=None):
     args = ["-f", "lavfi", "-i",
             "anoisesrc=d=%s:c=white:r=%d:a=0.3:seed=%d" % (seconds, rate, seed),
             "-ac", "2"]
+    for k, v in (tags or {}).items():
+        args += ["-metadata", "%s=%s" % (k, v)]
+    ff(*(args + list(extra) + [out]))
+
+
+def tune(out, seed, seconds=TUNE_SECONDS, rate=44100, extra=(), tags=None):
+    """A seeded sequence of half-second notes over a white-noise floor.
+
+    Noise alone fingerprints alike whatever its seed (Chromaprint looks at
+    pitch classes), so tracks that stand for different recordings carry a
+    tune; the noise keeps content to Nyquist for the quality checks.
+    """
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    r = random.Random(seed)
+    n = int(seconds / 0.5)
+    args = []
+    for _ in range(n):
+        f = round(220 * 2 ** (r.randrange(24) / 12.0), 2)
+        args += ["-f", "lavfi", "-i", "sine=f=%s:d=0.5:r=%d" % (f, rate)]
+    graph = ("".join("[%d:a]" % i for i in range(n))
+             + "concat=n=%d:v=0:a=1,volume=0.5[t];" % n
+             + "anoisesrc=d=%s:c=white:r=%d:a=0.1:seed=%d[n];" % (
+                 seconds, rate, seed)
+             + "[t][n]amix=inputs=2:normalize=0,"
+               "aformat=channel_layouts=stereo[o]")
+    args += ["-filter_complex", graph, "-map", "[o]"]
     for k, v in (tags or {}).items():
         args += ["-metadata", "%s=%s" % (k, v)]
     ff(*(args + list(extra) + [out]))
@@ -162,10 +191,10 @@ def build(base):
     originals = []
     for i in (1, 2, 3):
         p = os.path.join(album_a, "0%d Track %d.flac" % (i, i))
-        noise(p, seed=i, extra=["-sample_fmt", "s16"],
-              tags={"TITLE": "Track %d" % i, "ARTIST": ARTIST,
-                    "ALBUM": ALBUM_ONE, "DATE": "2001",
-                    "TRACKNUMBER": str(i)})
+        tune(p, seed=i, extra=["-sample_fmt", "s16"],
+             tags={"TITLE": "Track %d" % i, "ARTIST": ARTIST,
+                   "ALBUM": ALBUM_ONE, "DATE": "2001",
+                   "TRACKNUMBER": str(i)})
         originals.append(p)
         add("1", "A", p)
 

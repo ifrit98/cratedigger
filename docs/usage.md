@@ -46,6 +46,7 @@ cratedigger init --library "D:\Music" --artist "Bill Evans"
 | `scan` | probe every file. **The slow stage** (~750 files/min) |
 | `scan --volume NAME` | probe a registered drive instead of the library |
 | `quality --volume NAME` | flag lossless files that are lossy, upsampled or padded underneath. Provisional thresholds |
+| `fingerprint --volume NAME` | raw Chromaprint fingerprints of a registered drive, so the merge can match a FLAC to its MP3. Needs `fpcalc`; no network; resumes if stopped |
 | `hash --volume NAME [--all]` | file and audio checksums for a registered drive, audio only unless `--all`. A full read of the drive; resumes if stopped |
 | `build` | derive the manifest, merging every scanned drive. Seconds |
 | `views` | generate playlists. Seconds |

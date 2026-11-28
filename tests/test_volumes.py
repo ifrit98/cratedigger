@@ -262,6 +262,8 @@ def main():
                  "ffmpeg/ffprobe not found")
             skip("cli: quality, build with identity, duplicates on drives",
                  "ffmpeg/ffprobe not found")
+            skip("cli: fingerprint a drive, or say fpcalc is missing",
+                 "ffmpeg/ffprobe not found")
         else:
             album = os.path.join(drive, "Artist", "Album")
             os.makedirs(album)
@@ -312,6 +314,7 @@ def main():
 
             # the commands the owner types at the first dry run, in order
             r6, c6 = cd("quality", "--volume", "old-laptop")
+            r9, c9 = cd("fingerprint", "--volume", "old-laptop")
             r7, c7 = cd("build")
             r8, c8 = cd("duplicates")
             man = {}
@@ -330,6 +333,14 @@ def main():
                   and sorted(os.listdir(drive)) == before,
                   "exit %s %s %s; %s" % (r6, r7, r8,
                                          (c6 + c7 + c8).strip()[-100:]))
+            # optional: without fpcalc it says so and the chain goes on
+            fp_ok = (src.get("fingerprints") is True
+                     and "1 too short" in c9) if shutil.which("fpcalc") \
+                else ("fpcalc not found" in c9
+                      and src.get("fingerprints") is False)
+            check("cli: fingerprint a drive, or say fpcalc is missing",
+                  r9 == 0 and fp_ok and sorted(os.listdir(drive)) == before,
+                  "exit %s; %s" % (r9, c9.strip()[-100:]))
     finally:
         os.environ.pop(V.MAP_ENV, None)
         if saved_map is not None:

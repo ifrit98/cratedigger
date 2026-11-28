@@ -699,6 +699,23 @@ def cmd_browse(args):
 def cmd_fingerprint(args):
     """Identify tracks by their audio. Optional, and says so when absent."""
     cfg = load_config()
+    if args.volume:
+        if args.lookup:
+            sys.exit("--lookup works on a library folder, not --volume")
+        v, mount = connected_volume(cfg, args.volume)
+        vdir = volume_dir(cfg, v["id"])
+        probe = os.path.join(vdir, "raw_probe.jsonl")
+        if not os.path.exists(probe):
+            sys.exit(f"no scan of {v['alias']} yet -- run:  "
+                     f"{PROG} scan --volume {v['alias']}")
+        argv = ["--root", mount, "--volume", v["id"], "--probe", probe,
+                "--out", os.path.join(vdir, "fingerprints.jsonl"),
+                "--workers", str(args.workers)]
+        if args.retry_errors:
+            argv.append("--retry-errors")
+        run("fingerprint.py", argv, f"fingerprinting {v['alias']}",
+            allow=(2,))
+        return
     out = out_dir(cfg)
     fp = os.path.join(out, "fingerprints.jsonl")
     argv = ["--root", library_root(cfg), "--out", fp]
@@ -931,7 +948,9 @@ def cmd_results(args):
                        ("hashes.jsonl", "file and audio checksums; a full "
                         "read of the drive"),
                        ("quality.jsonl", "measured quality of its lossless "
-                        "files")):
+                        "files"),
+                       ("fingerprints.jsonl", "raw fingerprints, for the "
+                        "same recording in another format")):
             path = os.path.join(vroot, vid, f)
             if os.path.exists(path):
                 found += 1
@@ -1131,6 +1150,11 @@ def build_parser():
     p.add_argument("--key", default=None,
                    help="AcoustID application key (or set"
                         " CRATEDIGGER_ACOUSTID_KEY)")
+    p.add_argument("--volume", default=None, metavar="ALIAS",
+                   help="raw fingerprints of a registered drive, for "
+                        "duplicate matching (no network)")
+    p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--retry-errors", action="store_true")
     p.set_defaults(fn=cmd_fingerprint)
 
     p = sub.add_parser("apply",

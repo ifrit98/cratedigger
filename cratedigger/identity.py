@@ -53,19 +53,20 @@ their sources; values that disagree are kept side by side as conflicts and
 listed in identity_conflicts.csv, a decision sheet. Nothing is resolved
 automatically.
 
-fingerprints.jsonl, one row per file, beside the volume's probe (to be
-written by fingerprint.py --volume once fpcalc is available):
+fingerprints.jsonl, one row per file, beside the volume's probe, written
+by fingerprint.py --volume:
 
   {"path": "...", "volume_id": "...", "size": N, "mtime": N,
-   "duration": seconds,
+   "duration": seconds, "frames": N, "fpcalc": "1.6.2",
    "raw": base64 of the `fpcalc -raw` integers as little-endian uint32}
 
-A writer masks each value to unsigned (value & 0xFFFFFFFF) before packing,
-as pack() does: whether fpcalc prints them signed is unverified until it can
-be run. The rung 3 prefilter (3 shared top-20-bit values in the first 120
-frames) is untested on real fingerprints, and each merge rescans every
-fingerprint, which is quadratic on a large library: both are to be checked
-when fingerprint.py --volume is built.
+fpcalc 1.6.2 prints the integers unsigned (signed only with -signed); pack()
+masks them to unsigned either way. It fingerprints the first 120 seconds and
+nothing under about 3 seconds, and similarity() needs 8 aligned frames
+(about 4.5 seconds), so shorter tracks never match at rung 3. Candidates
+must share 3 top-20-bit values in their first 120 frames before they are
+compared; that prefilter is tested on synthetic tunes, not yet on real
+recordings.
 """
 import array
 import base64
@@ -275,6 +276,13 @@ def recording_groups(tracks, ag, F, cfg):
     keys = {i: {v >> 12 for v in fp[i][:120]} for i in fp}
     thr, off, span = (cfg["fingerprint_similarity"], cfg["rung3_offset"],
                       cfg["rung3_seconds"])
+    memo = {}
+
+    def sim(a, b):
+        key = (a, b) if a < b else (b, a)
+        if key not in memo:
+            memo[key] = similarity(fp[key[0]], fp[key[1]], off)
+        return memo[key]
     candidates = []
     for n, (di, i) in enumerate(have):
         for dj, j in have[n + 1:]:
@@ -282,13 +290,16 @@ def recording_groups(tracks, ag, F, cfg):
                 break
             if ag.find(i) == ag.find(j) or len(keys[i] & keys[j]) < 3:
                 continue
-            s = similarity(fp[i], fp[j], off)
+            s = sim(i, j)
             if s >= thr:
                 candidates.append((-s, i, j))
     candidates.sort()
 
-    def fingerprinted(group_root):
-        return sorted(t for t in fp if uf.find(ag.find(t)) == group_root)[:8]
+    # the fingerprinted tracks of each group, kept up to date as groups
+    # merge, so a merge never rescans the library
+    members = defaultdict(list)
+    for t in sorted(fp):
+        members[uf.find(ag.find(t))].append(t)
 
     edges = []
     for neg, i, j in candidates:
@@ -296,11 +307,12 @@ def recording_groups(tracks, ag, F, cfg):
         if gi == gj:
             continue
         # complete linkage: every pair across the two groups must match
-        worst = min(similarity(fp[a], fp[b], off)
-                    for a in fingerprinted(gi) for b in fingerprinted(gj))
+        worst = min(sim(a, b) for a in members[gi][:8]
+                    for b in members[gj][:8])
         if worst < thr:
             continue                    # i and j match; their groups do not
         uf.union(gi, gj)
+        members[uf.find(gi)] = sorted(members.pop(gi) + members.pop(gj))
         edges.append({"a": i, "b": j, "similarity": round(-neg, 4),
                       "weakest_across_groups": round(worst, 4)})
     return uf, edges
