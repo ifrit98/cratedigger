@@ -28,6 +28,18 @@ spreadsheet or a playlist instead.
 |---|---|
 | `coltrane.json` | the authoritative record: sessions, tunes, releases, tracks, with every facet and its provenance |
 | `raw_probe.jsonl` | one line per file, straight from `ffprobe`. **The expensive artifact** — keep it and every rebuild is seconds |
+| `library.json` | general mode's manifest, schema `faceted-music-library/2.0`: releases, tracks and works, plus `volumes` (one entry per drive merged) and `files` (each drive's census summary). Releases and tracks carry a `volume_id`; a single library folder is the volume `legacy`, whose IDs are unchanged from 1.0 |
+
+### Per drive (consolidation)
+
+Under `output/volumes/<volume_id>/`, one folder per registered drive; see
+[consolidate.md](consolidate.md).
+
+| file | |
+|---|---|
+| `census.jsonl` | every file on the drive: path relative to the drive's root, size, mtime, extension, kind, and any read error. OS folders such as `$RECYCLE.BIN` get one row each, marked not walked |
+| `census.summary.json` | counts and bytes by kind and extension, unknown extensions, unreadable files, and whether to image the drive first |
+| `raw_probe.jsonl` | the drive's probe, paths relative to the drive's root, each record carrying the `volume_id` |
 
 Field-by-field detail is in [coltrane.md](coltrane.md) and
 [toolkit.md](toolkit.md).

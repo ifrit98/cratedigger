@@ -15,8 +15,10 @@ Commands
   init      create or update the project config; optionally bootstrap an
             artist profile from MusicBrainz
   status    configuration, artist profile, vocabulary and build state
+  volumes   register drives by serial; list them and where they are now
+  census    list every file on a registered drive, by kind
   scan      probe every audio file            (the slow stage)
-  build     derive the manifest               (seconds)
+  build     derive the manifest; merges every scanned drive
   views     generate the playlist splines     (seconds)
   browse    generate the interactive browser and open it
   audit     adversarial data checks
@@ -30,11 +32,17 @@ Commands
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import urllib.parse
 import urllib.request
+
+try:
+    from . import volumes
+except ImportError:      # imported as a top-level module, as the tests do
+    import volumes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_NAME = "cratedigger.json"
@@ -336,7 +344,14 @@ def cmd_status(args):
     lib = cfg.get("library", "")
     out = out_dir(cfg)
     print(f"config   {cfg.get('_path')}")
-    print(f"library  {lib}" + ("" if os.path.isdir(lib) else "   [MISSING]"))
+    if lib or not cfg.get("volumes"):
+        print(f"library  {lib}"
+              + ("" if os.path.isdir(lib) else "   [MISSING]"))
+    for v in cfg.get("volumes", []):
+        scanned = os.path.exists(os.path.join(
+            volume_dir(cfg, v["id"]), "raw_probe.jsonl"))
+        print(f"volume   {v['alias']} ({v['role']}, {v['id']})"
+              + ("" if scanned else "   not scanned"))
     print(f"output   {out}")
     print(f"mode     {cfg.get('mode')}"
           + (f"  ({cfg['artist']})"
@@ -391,27 +406,205 @@ def cmd_status(args):
 
 # ------------------------------------------------------------------ stages
 
+def library_root(cfg):
+    """The single library folder, for the stages that need one."""
+    if not cfg.get("library"):
+        sys.exit("no library folder configured. This project has only "
+                 "registered drives, which\n  `build` merges; views, the "
+                 "browser, fingerprints and tags work on one\n  library "
+                 f"folder (set one with  {PROG} init).")
+    return cfg["library"]
+
+
+def volume_dir(cfg, vid):
+    return os.path.join(out_dir(cfg), "volumes", vid)
+
+
+def find_volume(cfg, name):
+    """The registered volume called NAME (alias or ID), or exit."""
+    for v in cfg.get("volumes", []):
+        if name in (v.get("alias"), v.get("id")):
+            return v
+    known = ", ".join(v.get("alias", "?") for v in cfg.get("volumes", []))
+    sys.exit(f"no registered volume {name!r}"
+             + (f" (registered: {known})" if known else "")
+             + f"\n  Register it with:  {PROG} volumes add PATH --alias NAME")
+
+
+def mounted(v):
+    return volumes.where(v["id"], [v.get("last_mount")])
+
+
+def connected_volume(cfg, name):
+    v = find_volume(cfg, name)
+    mount = mounted(v)
+    if not mount:
+        sys.exit(f"{v['alias']} ({v['id']}) is not connected")
+    return v, mount
+
+
+def cmd_volumes(args):
+    if args.action == "add":
+        return volumes_add(args)
+    cfg = load_config()
+    if args.action == "where":
+        if not args.target:
+            sys.exit(f"usage: {PROG} volumes where ALIAS")
+        v, mount = connected_volume(cfg, args.target)
+        print(mount)
+        return
+    vols = cfg.get("volumes", [])
+    if not vols:
+        print(f"no volumes registered. Add one:  "
+              f"{PROG} volumes add PATH --alias NAME")
+        return
+    for v in vols:
+        mount = mounted(v)
+        print(f"  {v['alias']:16s} {v['role']:10s} {v['id']:28s} "
+              + (mount or "not connected")
+              + (f"   replica of {v['replica_of']}"
+                 if v.get("replica_of") else ""))
+
+
+ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+
+
+def volumes_add(args):
+    """Register a volume. Writes cratedigger.json only, never the volume."""
+    if not args.target or not args.alias:
+        sys.exit(f"usage: {PROG} volumes add PATH --alias NAME "
+                 "[--role ROLE]")
+    if not ALIAS_RE.match(args.alias):
+        sys.exit("an alias is letters, digits, '.', '_' and '-', "
+                 "up to 40 characters")
+    cfg = load_config(required=False)
+    vols = cfg.setdefault("volumes", [])
+    if any(v.get("alias") == args.alias for v in vols):
+        sys.exit(f"alias {args.alias!r} is already registered")
+    if args.role == "backup" and not args.replica_of:
+        sys.exit("a backup is registered as the replica of a primary:  "
+                 "--replica-of ALIAS")
+    if args.replica_of and args.role != "backup":
+        sys.exit("--replica-of only applies to --role backup")
+    target = None
+    if args.replica_of:
+        target = next((v for v in vols if v.get("alias") == args.replica_of),
+                      None)
+        if not target or target.get("role") != "primary":
+            sys.exit(f"{args.replica_of!r} is not a registered primary")
+
+    path = os.path.abspath(os.path.expanduser(args.target))
+    info = volumes.identify(path)
+    vid = info.get("volume_id")
+    if not vid:
+        hint = ""
+        if info.get("remote"):
+            hint = ("\n  A network share is identified by a marker file at "
+                    "its root. cratedigger\n  will only create one once "
+                    "writes to copy volumes are approved (M6).")
+        sys.exit(f"cannot register {path}: {info.get('error')}{hint}")
+    clash = next((v for v in vols if v.get("id") == vid), None)
+    if clash and not (target and target.get("id") == vid):
+        sys.exit(f"{vid} is already registered as {clash['alias']!r}")
+
+    entry = {"id": vid, "alias": args.alias, "role": args.role,
+             "label": info.get("label"), "fs_type": info.get("fs_type"),
+             "serial": info.get("serial"), "identified_by": info.get("source"),
+             "last_mount": info.get("mount"),
+             "added": time.strftime("%Y-%m-%d")}
+    if args.replica_of:
+        entry["replica_of"] = args.replica_of
+    if info.get("marker") and info.get("source") != "marker":
+        entry["marker_seen"] = info["marker"]
+    vols.append(entry)
+    cfg.setdefault("output", "output")
+    cfg.setdefault("mode", "library")
+    p = save_config(cfg, cfg.get("_path"))
+    print(f"registered {args.alias} as {args.role}: {vid}")
+    print(f"  {info.get('label') or '(no label)'}, {info.get('fs_type')}, "
+          f"mounted at {info.get('mount')}")
+    if os.path.normcase(os.path.realpath(path)) != \
+            os.path.normcase(os.path.realpath(info.get("mount") or path)):
+        print(f"  (the whole volume is registered; {path} is a folder on it)")
+    if entry.get("marker_seen"):
+        print(f"  note: it carries a cratedigger marker for "
+              f"{entry['marker_seen']}; is it a copy of another volume?")
+    print(f"wrote {p}")
+
+
+def cmd_census(args):
+    cfg = load_config()
+    v, mount = connected_volume(cfg, args.volume)
+    out = os.path.join(volume_dir(cfg, v["id"]), "census.jsonl")
+    argv = ["--root", mount, "--volume", v["id"], "--out", out,
+            "--workers", str(args.workers)]
+    if args.sniff:
+        argv.append("--sniff")
+    run("census.py", argv, f"census of {v['alias']}")
+
+
 def cmd_scan(args):
     cfg = load_config()
     out = out_dir(cfg)
+    # `all` calls this with its own arguments, which have no --volume
+    volume = getattr(args, "volume", None)
+    from_census = getattr(args, "from_census", False)
+    if volume:
+        v, mount = connected_volume(cfg, volume)
+        vdir = volume_dir(cfg, v["id"])
+        os.makedirs(vdir, exist_ok=True)
+        argv = ["--root", mount, "--volume", v["id"],
+                "--out", os.path.join(vdir, "raw_probe.jsonl"),
+                "--workers", str(args.workers or 2)]
+        if from_census:
+            cen = os.path.join(vdir, "census.jsonl")
+            if not os.path.exists(cen):
+                sys.exit(f"no census of {v['alias']} yet -- run:  "
+                         f"{PROG} census --volume {v['alias']}")
+            argv += ["--from-census", cen]
+        run("scan.py", argv, f"probing {v['alias']}")
+        return
+    if from_census:
+        sys.exit("--from-census needs --volume")
+    if not cfg.get("library"):
+        sys.exit(f"no library folder configured; scan a registered drive "
+                 f"with  {PROG} scan --volume ALIAS")
     os.makedirs(out, exist_ok=True)
     run("scan.py", ["--root", cfg["library"],
                     "--out", os.path.join(out, "raw_probe.jsonl"),
-                    "--workers", str(args.workers)], "probing files")
+                    "--workers", str(args.workers or 12)], "probing files")
 
 
 def cmd_build(args):
     cfg = load_config()
     out = out_dir(cfg)
     raw = os.path.join(out, "raw_probe.jsonl")
-    if not os.path.exists(raw):
-        sys.exit(f"no probe yet -- run:  {PROG} scan")
     if cfg.get("mode") == "artist":
+        if not os.path.exists(raw):
+            sys.exit(f"no probe yet -- run:  {PROG} scan")
         run("artist_build.py", ["--raw", raw, "--out", out,
-                                  "--root", cfg["library"]], "deriving model")
-    else:
-        run("build.py", ["--raw", raw, "--out", out,
-                         "--root", cfg["library"]], "deriving model")
+                                  "--root", library_root(cfg)], "deriving model")
+        return
+    raws, unscanned = [], []
+    if cfg.get("library") and os.path.exists(raw):
+        raws.append(raw)
+    for v in cfg.get("volumes", []):
+        if v.get("role") != "source":
+            continue
+        p = os.path.join(volume_dir(cfg, v["id"]), "raw_probe.jsonl")
+        (raws if os.path.exists(p) else unscanned).append(
+            p if os.path.exists(p) else v["alias"])
+    if not raws:
+        sys.exit(f"no probe yet -- run:  {PROG} scan")
+    if unscanned:
+        print(f"not scanned yet, left out: {', '.join(unscanned)}")
+    argv = []
+    for r in raws:
+        argv += ["--raw", r]
+    argv += ["--out", out]
+    if cfg.get("library"):
+        argv += ["--root", cfg["library"]]
+    run("build.py", argv, "deriving model")
 
 
 def cmd_views(args):
@@ -423,9 +616,9 @@ def cmd_views(args):
     if cfg.get("mode") == "artist":
         run("artist_views.py", ["--manifest", man,
                                   "--out", os.path.join(out, "views"),
-                                  "--root", cfg["library"]], "generating views")
+                                  "--root", library_root(cfg)], "generating views")
     else:
-        run("views.py", ["--out", out, "--root", cfg["library"]],
+        run("views.py", ["--out", out, "--root", library_root(cfg)],
             "generating views")
 
 
@@ -438,10 +631,10 @@ def cmd_browse(args):
     if cfg.get("mode") == "artist":
         html = browser_path(cfg)
         run("artist_app.py", ["--manifest", man, "--out", html,
-                                "--root", cfg["library"]], "building browser")
+                                "--root", library_root(cfg)], "building browser")
     else:
         html = os.path.join(out, "library-browser.html")
-        argv = ["--manifest", man, "--out", html, "--root", cfg["library"]]
+        argv = ["--manifest", man, "--out", html, "--root", library_root(cfg)]
         if cfg.get("title"):
             argv += ["--title", cfg["title"]]
         run("general_app.py", argv, "building browser")
@@ -460,7 +653,7 @@ def cmd_fingerprint(args):
     cfg = load_config()
     out = out_dir(cfg)
     fp = os.path.join(out, "fingerprints.jsonl")
-    argv = ["--root", cfg["library"], "--out", fp]
+    argv = ["--root", library_root(cfg), "--out", fp]
     if args.limit:
         argv += ["--limit", str(args.limit)]
     if args.full:
@@ -497,7 +690,7 @@ def cmd_duplicates(args):
         sys.exit(f"no manifest yet -- run:  {PROG} build")
     html = os.path.join(out, "duplicates.html")
     run("duplicates_app.py", ["--manifest", man, "--out", html,
-                              "--root", cfg["library"]], "duplicate clusters")
+                              "--root", library_root(cfg)], "duplicate clusters")
     print(f"\n  {html}")
     if args.open:
         try:
@@ -515,7 +708,7 @@ def cmd_tags(args):
     plan = os.path.join(out, "tag_changes.csv")
     if not os.path.exists(plan) and not (args.undo or args.verify):
         sys.exit(f"no tag plan yet -- run:  {PROG} apply --tags")
-    argv = ["--plan", plan, "--root", cfg["library"]]
+    argv = ["--plan", plan, "--root", library_root(cfg)]
     for flag in ("write", "yes", "undo", "verify", "force"):
         if getattr(args, flag, False):
             argv.append("--" + flag)
@@ -545,7 +738,7 @@ def cmd_audit(args):
     man = manifest_path(cfg)
     if not os.path.exists(man):
         sys.exit(f"no manifest yet -- run:  {PROG} build")
-    run("artist_audit.py", ["--manifest", man, "--root", cfg["library"]])
+    run("artist_audit.py", ["--manifest", man, "--root", library_root(cfg)])
 
 
 def cmd_enrich(args):
@@ -677,6 +870,18 @@ def cmd_results(args):
             n = len([x for x in os.listdir(os.path.join(views, f))
                      if x.endswith(".m3u8")])
             print("  %-30s %-28s %5s" % ("", f, format(n, ",")))
+    vroot = os.path.join(out, "volumes")
+    names = {v["id"]: v["alias"] for v in cfg.get("volumes", [])}
+    for vid in (sorted(os.listdir(vroot)) if os.path.isdir(vroot) else []):
+        for f, why in (("census.jsonl", "every file on the drive, by kind"),
+                       ("raw_probe.jsonl", "the drive's probe; hours to "
+                        "rebuild on an old drive")):
+            path = os.path.join(vroot, vid, f)
+            if os.path.exists(path):
+                found += 1
+                print("  %-28s %18s" % ("volumes/%s/%s" % (
+                    names.get(vid, vid), f), _fmt_size(path)))
+                print("  %-28s %s" % ("", why))
     if not found:
         print("  (empty)")
         return
@@ -809,8 +1014,31 @@ def build_parser():
     sub.add_parser("status", help="configuration and build state"
                    ).set_defaults(fn=cmd_status)
 
+    p = sub.add_parser("volumes",
+                       help="register drives; list them; find one")
+    p.add_argument("action", choices=["add", "list", "where"])
+    p.add_argument("target", nargs="?",
+                   help="add: a path on the drive; where: an alias or ID")
+    p.add_argument("--alias", help="add: a short name, e.g. old-laptop")
+    p.add_argument("--role", choices=volumes.ROLES, default="source")
+    p.add_argument("--replica-of", dest="replica_of", metavar="ALIAS",
+                   help="add --role backup: the primary it copies")
+    p.set_defaults(fn=cmd_volumes)
+
+    p = sub.add_parser("census", help="list every file on a registered drive")
+    p.add_argument("--volume", required=True, metavar="ALIAS")
+    p.add_argument("--sniff", action="store_true",
+                   help="read 16 bytes of unknown files to find audio")
+    p.add_argument("--workers", type=int, default=2)
+    p.set_defaults(fn=cmd_census)
+
     p = sub.add_parser("scan", help="probe every audio file")
-    p.add_argument("--workers", type=int, default=12)
+    p.add_argument("--workers", type=int, default=None,
+                   help="default 12, or 2 for a registered drive")
+    p.add_argument("--volume", metavar="ALIAS",
+                   help="scan a registered drive instead of the library")
+    p.add_argument("--from-census", action="store_true",
+                   help="with --volume: use its census as the file list")
     p.set_defaults(fn=cmd_scan)
 
     sub.add_parser("build", help="derive the manifest").set_defaults(

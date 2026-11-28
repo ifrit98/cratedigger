@@ -22,11 +22,14 @@ be developed and proven before a real drive is plugged in:
      7  drive A: WMA, raw AAC, MKA, TTA, WavPack, MP2 (formats the scan
         does not see yet)
      8  drive A: AAC and ALAC inside .m4a
-     9  both drives: the same relative path holding different music
+     9  both drives: the same relative path holding different music;
+        drive B's copy alone has a cover image
     10  drive B: the bonus-album copy has one track more than drive A's
     11  drive A: a truncated FLAC
-    12  drive A: a .zip of an album, an .iso, a .mkv (listed, never opened)
+    12  drive A: a .zip of an album, an .iso, a .mkv (listed, never opened),
+        and a FLAC that has lost its extension
     13  drive A: Mac and Windows junk (._ files, .DS_Store, Thumbs.db, ...)
+        and a $RECYCLE.BIN folder holding a deleted track
     14  drive B: names exFAT/NTFS reject, an NFD-normalised name, a
         case-only clash -- each made only where this filesystem allows it
     15  drive A: DSD64 and DSD512 .dsf files (written by dsf_writer.py)
@@ -257,6 +260,11 @@ def build(base):
         noise(p, seed=seed, extra=["-sample_fmt", "s16"],
               tags={"TITLE": "Same Name", "ALBUM": "Same Name"})
         add("9", drive, p)
+    # a sidecar on drive B only: it must never attach to drive A's release
+    cover = os.path.join(B, os.path.dirname(shared), "cover.jpg")
+    with open(cover, "wb") as fh:
+        fh.write(b"\xff\xd8\xff\xe0" + b"\0" * 60)
+    cases["9"]["info"]["sidecar"] = rel("B", cover)[1]   # on drive B
 
     # 10 -- drive B's copy of an album has a bonus track
     bonus_a = os.path.join(A, "Music", ARTIST, "Bonus Album")
@@ -301,6 +309,10 @@ def build(base):
         add("12", "A", mkv, kind="video")
     else:
         skipped["12:mkv"] = "ffmpeg has no mpeg4 encoder"
+    # a FLAC whose name has lost its extension, for census --sniff
+    lost = os.path.join(other, "Track Without Extension")
+    copy(originals[0], lost)
+    cases["12"]["info"]["mislabelled"] = rel("A", lost)[1]
 
     # 13 -- operating-system junk
     apple = os.path.join(album_a, "._01 Track 1.flac")
@@ -315,6 +327,11 @@ def build(base):
         with open(p, "wb") as fh:
             fh.write(body)
         add("13", "A", p)
+    # a recycle bin holding a deleted track: listed as a folder, not walked
+    binned = os.path.join(A, "$RECYCLE.BIN", "S-1-5-21", "$R0AB12C.flac")
+    copy(originals[1], binned)
+    cases["13"]["info"]["junk_dir"] = rel(
+        "A", os.path.join(A, "$RECYCLE.BIN"))[1]
 
     # 14 -- names other filesystems reject, or store differently
     names = os.path.join(B, "Names")

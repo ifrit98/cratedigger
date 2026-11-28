@@ -11,6 +11,13 @@ The reuse index lives beside the probe as `<out>.index.json`, not inside
 the JSONL. Downstream loaders route unknown record kinds to "sidecar",
 so a metadata record embedded in the probe would quietly corrupt
 release provenance.
+
+With --volume ID (consolidation) every path is relative to the volume's
+root, not to --root, every record carries the volume ID, and the cache is
+keyed on the volume and the scanned folder's place on it rather than on
+where the drive happens to be mounted: a drive that comes back as F:
+instead of E: is not probed again. The output may not be on the volume
+being scanned. Without --volume the scan behaves exactly as before.
 """
 import argparse
 import json
@@ -20,13 +27,24 @@ import time
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+import census
+import volumes
+
 ROOT = os.getcwd()
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "raw_probe.jsonl")
 WORKERS = 12
-INDEX_VERSION = 1
+INDEX_VERSION = 2       # 2: volume-keyed caches; v1 caches rebuild once
 
-AUDIO_EXT = {".flac", ".mp3", ".dsf", ".dff", ".aif", ".aiff", ".aifc",
-             ".wav", ".wv", ".ape", ".m4a", ".ogg", ".opus", ".alac"}
+# Paths in the probe are relative to BASE: ROOT itself, or with --volume the
+# root of the volume ROOT is on.
+BASE = ROOT
+VOLUME = None
+
+AUDIO_EXT = census.AUDIO_EXT
+# Sniffed formats that are audio and nothing else. MP4 and ASF headers are
+# shared with video, so those files stay in the census for review.
+SNIFFED_AUDIO = {"flac", "mp3", "ogg", "dsf", "dff", "ape", "wavpack", "tta",
+                 "musepack", "shorten", "wav", "aiff"}
 CONTAINER_EXT = {".iso"}
 SIDECAR_EXT = {".cue", ".log", ".txt", ".nfo", ".pdf", ".md5", ".sfv",
                ".accurip", ".jpg", ".jpeg", ".png", ".webp", ".m3u",
@@ -34,30 +52,80 @@ SIDECAR_EXT = {".cue", ".log", ".txt", ".nfo", ".pdf", ".md5", ".sfv",
 SKIP_DIRS = {"System Volume Information", "$RECYCLE.BIN", "_library"}
 
 
+def classify(fn):
+    """'audio', 'container', 'sidecar', or None for files the scan ignores.
+
+    OS junk is never probed: AppleDouble sidecars ("._Track.flac") a Mac
+    leaves behind when copying onto a drive have the same extension as the
+    real track beside them, so they would otherwise be probed as audio and
+    only dropped by chance when ffprobe finds nothing playable in them.
+    """
+    if census.is_os_junk(fn):
+        return None
+    ext = os.path.splitext(fn)[1].lower()
+    if ext in AUDIO_EXT:
+        return "audio"
+    if ext in CONTAINER_EXT:
+        return "container"
+    if ext in SIDECAR_EXT:
+        return "sidecar"
+    return None
+
+
+def skipped_dir(name):
+    return name in SKIP_DIRS or census.is_junk_dir(name)
+
+
 def walk():
     """Yield (kind, abspath) for everything we care about."""
     for dirpath, dirnames, filenames in os.walk(ROOT):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if not skipped_dir(d)]
         for fn in filenames:
-            # AppleDouble sidecars ("._Track.flac") a Mac leaves behind when
-            # copying onto this drive. Same extension as the real track next
-            # to them, so they would otherwise be probed as audio and only
-            # dropped by chance when ffprobe finds nothing playable in them.
-            if fn.startswith("._"):
+            kind = classify(fn)
+            if kind:
+                yield (kind, os.path.join(dirpath, fn))
+
+
+def from_census(path, subroot):
+    """(kind, abspath) for the census rows under SUBROOT, instead of walking.
+
+    The census must be of this volume. Rows the census sniffed as audio are
+    probed even when their extension says otherwise.
+    """
+    prefix = subroot + "/" if subroot else ""
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
                 continue
-            ext = os.path.splitext(fn)[1].lower()
-            full = os.path.join(dirpath, fn)
-            if ext in AUDIO_EXT:
-                yield ("audio", full)
-            elif ext in CONTAINER_EXT:
-                yield ("container", full)
-            elif ext in SIDECAR_EXT:
-                yield ("sidecar", full)
+            r = json.loads(line)
+            if r.get("volume_id") != VOLUME:
+                sys.exit("refusing --from-census: %s lists volume %s, not %s"
+                         % (path, r.get("volume_id"), VOLUME))
+            path_rel = r.get("path", "")
+            if r.get("dir") or r.get("error") or r.get("link"):
+                continue
+            if prefix and not path_rel.startswith(prefix):
+                continue
+            parts = path_rel.split("/")
+            if any(skipped_dir(d) for d in parts[:-1]):
+                continue
+            kind = classify(parts[-1])
+            if kind is None and r.get("sniff") in SNIFFED_AUDIO \
+                    and not census.is_os_junk(parts[-1]):
+                kind = "audio"
+            if kind:
+                yield (kind, os.path.join(BASE, *parts))
+
+
+def rel(path):
+    return os.path.relpath(path, BASE).replace("\\", "/")
 
 
 def probe(path):
     """ffprobe one file. Returns a dict; never raises."""
-    rec = {"path": os.path.relpath(path, ROOT).replace("\\", "/")}
+    rec = {"path": rel(path)}
+    if VOLUME:
+        rec["volume_id"] = VOLUME
     try:
         rec["size"] = os.path.getsize(path)
         rec["mtime"] = int(os.path.getmtime(path))
@@ -68,7 +136,7 @@ def probe(path):
     try:
         proc = subprocess.run(
             ["ffprobe", "-v", "quiet", "-print_format", "json",
-             "-show_format", "-show_streams", path],
+             "-show_format", "-show_streams", volumes.short_path(path)],
             capture_output=True, encoding="utf-8", errors="replace",
             timeout=120,
         )
@@ -118,12 +186,14 @@ def index_path(out):
     return out + ".index.json"
 
 
-def load_cache(out, root, retry_errors=False):
+def load_cache(out, root, retry_errors=False, volume=None, subroot=None):
     """Previous audio records keyed by path, when they are still valid.
 
     Returns {} whenever anything is off -- a different root, a version bump,
     a missing or unreadable file. Reuse has to be provably safe or not
-    attempted.
+    attempted. A volume scan is keyed on the volume ID and the scanned
+    folder's path on it, so a new mount point keeps the cache; a legacy scan
+    is keyed on its root, as before.
     """
     idx = index_path(out)
     if not (os.path.exists(out) and os.path.exists(idx)):
@@ -135,7 +205,12 @@ def load_cache(out, root, retry_errors=False):
         return {}
     if meta.get("version") != INDEX_VERSION:
         return {}
-    if os.path.normcase(os.path.abspath(meta.get("root", ""))) != \
+    if meta.get("volume_id") != volume:
+        return {}
+    if volume:
+        if meta.get("subroot") != subroot:
+            return {}
+    elif os.path.normcase(os.path.abspath(meta.get("root", ""))) != \
             os.path.normcase(os.path.abspath(root)):
         return {}
 
@@ -153,25 +228,49 @@ def load_cache(out, root, retry_errors=False):
                     continue
                 if r.get("size") is None or r.get("mtime") is None:
                     continue
+                if r.get("volume_id") != volume:
+                    continue
                 cache[r["path"]] = r
     except OSError:
         return {}
     return cache
 
 
-def write_index(out, root, counts):
+def write_index(out, root, counts, volume=None, mount=None, subroot=None):
+    meta = {"version": INDEX_VERSION,
+            "root": os.path.abspath(root),
+            "scanned": int(time.time()),
+            "counts": counts}
+    if volume:
+        meta.update(volume_id=volume, mount=mount, subroot=subroot)
     try:
         with open(index_path(out), "w", encoding="utf-8") as fh:
-            json.dump({"version": INDEX_VERSION,
-                       "root": os.path.abspath(root),
-                       "scanned": int(time.time()),
-                       "counts": counts}, fh, indent=1)
+            json.dump(meta, fh, indent=1)
     except OSError:
         pass
 
 
+def open_volume(root, volume, out):
+    """(mount, subroot) for a volume scan, or exit saying why not."""
+    info = volumes.identify(root)
+    vid = info.get("volume_id")
+    if not vid:
+        sys.exit("refusing: cannot identify the volume holding %s: %s"
+                 % (root, info.get("error")))
+    if vid != volume:
+        sys.exit("refusing: %s is on %s, not %s" % (root, vid, volume))
+    mount = info["mount"]
+    subroot = volumes.relative_to(root, mount)
+    if subroot is None:
+        sys.exit("refusing: %s is not under its mount %s" % (root, mount))
+    if volumes.inside(out, mount):
+        sys.exit("refusing: %s is on the volume being scanned; a scan never "
+                 "writes to a source volume" % out)
+    return mount, subroot
+
+
 def main():
-    global ROOT, OUT, WORKERS
+    global ROOT, OUT, WORKERS, BASE, VOLUME
     ap = argparse.ArgumentParser(
         description="Probe every audio file under a root (read-only).")
     ap.add_argument("--root", default=ROOT, help="music directory to scan")
@@ -183,23 +282,46 @@ def main():
                     help="re-probe everything, ignoring the previous scan")
     ap.add_argument("--retry-errors", action="store_true",
                     help="re-probe files that failed last time")
+    ap.add_argument("--volume", default=None, metavar="ID",
+                    help="the volume ID ROOT is on (refused if it is on "
+                         "another); paths become relative to the volume")
+    ap.add_argument("--from-census", default=None, metavar="CENSUS",
+                    help="take the file list from this volume's census "
+                         "instead of walking again (needs --volume)")
     args = ap.parse_args()
     ROOT, OUT, WORKERS = args.root, args.out, args.workers
     SKIP_DIRS.update(args.skip)
+    mount = subroot = None
+    if args.from_census and not args.volume:
+        sys.exit("--from-census needs --volume")
+    if args.volume:
+        mount, subroot = open_volume(os.path.abspath(ROOT), args.volume,
+                                     os.path.abspath(OUT))
+        VOLUME = args.volume
+        BASE = volumes.long_path(os.path.realpath(mount))
+        ROOT = volumes.long_path(os.path.realpath(ROOT))
+        print("volume %s at %s%s" % (VOLUME, mount,
+                                     ", folder " + subroot if subroot else ""),
+              flush=True)
+    else:
+        BASE = ROOT
 
     out_dir = os.path.dirname(os.path.abspath(OUT))
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
 
     audio, containers, sidecars = [], [], []
-    for kind, p in walk():
+    listing = (from_census(args.from_census, subroot) if args.from_census
+               else walk())
+    for kind, p in listing:
         (audio if kind == "audio" else
          containers if kind == "container" else sidecars).append(p)
 
     print(f"audio={len(audio)} containers={len(containers)} "
           f"sidecars={len(sidecars)}", flush=True)
 
-    cache = {} if args.full else load_cache(OUT, ROOT, args.retry_errors)
+    cache = {} if args.full else load_cache(OUT, ROOT, args.retry_errors,
+                                            VOLUME, subroot)
     if cache:
         print(f"previous scan: {len(cache):,} usable records", flush=True)
 
@@ -207,8 +329,7 @@ def main():
     # path, size and mtime all agree -- any of them moving means re-read.
     reuse, todo = [], []
     for p in audio:
-        rel = os.path.relpath(p, ROOT).replace("\\", "/")
-        hit = cache.get(rel)
+        hit = cache.get(rel(p))
         if hit is not None:
             try:
                 st = os.stat(p)
@@ -248,11 +369,10 @@ def main():
                 size = os.path.getsize(p)
             except OSError:
                 size = None
-            fh.write(json.dumps({
-                "kind": kind,
-                "path": os.path.relpath(p, ROOT).replace("\\", "/"),
-                "size": size,
-            }, ensure_ascii=False) + "\n")
+            rec = {"kind": kind, "path": rel(p), "size": size}
+            if VOLUME:
+                rec["volume_id"] = VOLUME
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     errs = 0
     with open(OUT, encoding="utf-8") as fh:
@@ -260,7 +380,8 @@ def main():
             if '"error"' in line:
                 errs += 1
     write_index(OUT, ROOT, {"audio": len(audio), "probed": done,
-                            "reused": len(reuse), "errors": errs})
+                            "reused": len(reuse), "errors": errs},
+                VOLUME, mount, subroot)
     saved = ""
     if reuse:
         saved = f"  ({len(reuse):,} reused, ~{len(reuse)/750:.0f} min saved)"

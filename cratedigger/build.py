@@ -3,6 +3,13 @@
 Consumes raw_probe.jsonl, writes library.json + library.csv + works.csv +
 duplicates.csv into the output directory. Never touches the music
 files.
+
+Several probes (repeat --raw, one per volume scanned with --volume) merge
+into one manifest. Releases and tracks are then keyed on their volume as
+well as their path, so the same folder on two drives stays two releases
+until the identity pass says otherwise. A probe made without --volume
+belongs to the volume "legacy", whose IDs keep the original formula so
+existing decision sheets still match.
 """
 import argparse
 import csv
@@ -10,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import unicodedata
 from collections import Counter, defaultdict
 
@@ -17,6 +25,8 @@ import credits
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RAW = os.path.join(HERE, "raw_probe.jsonl")
+LEGACY = "legacy"
+SCHEMA = "faceted-music-library/2.0"
 # No drive letters: every path comes from the CLI.
 OUTDIR = os.path.join(os.getcwd(), "output")
 MUSIC_ROOT = os.getcwd()
@@ -152,6 +162,13 @@ TEMPO_WORDS = re.compile(r"\b(" + TEMPO_ALT + r")", re.I)
 
 def sid(prefix, s):
     return prefix + "_" + hashlib.sha1(s.encode("utf-8")).hexdigest()[:12]
+
+
+def scoped_id(prefix, volume_id, path):
+    """Release/track ID. The legacy volume keeps the pre-volume formula."""
+    if volume_id == LEGACY:
+        return sid(prefix, path)
+    return sid(prefix, volume_id + ":" + path)
 
 
 def strip_accents(s):
@@ -624,11 +641,23 @@ def detect_medium(folder_name, codecs):
     return "Unknown"
 
 
+# ffmpeg codec names. A codec on neither list is "Unknown" rather than
+# guessed into a tier from its bit depth.
+LOSSY_CODECS = {"mp3", "mp2", "mp1", "aac", "vorbis", "opus",
+                "wmav1", "wmav2", "wmapro", "musepack7", "musepack8",
+                "ac3", "eac3"}
+LOSSLESS_CODECS = {"flac", "alac", "wavpack", "ape", "tta", "shorten",
+                   "wmalossless", "mlp", "truehd", "tak"}
+
+
 def quality_tier(codec, bits, rate):
-    if codec and codec.startswith("dsd"):
+    if codec and (codec.startswith("dsd") or codec == "dst"):
         return "DSD"
-    if codec in ("mp3", "aac", "vorbis", "opus"):
+    if codec in LOSSY_CODECS:
         return "Lossy"
+    if codec and codec not in LOSSLESS_CODECS \
+            and not codec.startswith("pcm_"):
+        return "Unknown"
     b = bits or 0
     r = rate or 0
     if b > 16 or r > 48000:
@@ -687,11 +716,52 @@ def majority(values):
 
 # ---------------------------------------------------------------- load
 
-def load():
+def probe_meta(raw):
+    try:
+        with open(raw + ".index.json", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def first_volume(raw):
+    """The volume a probe's first record names (when its index is gone)."""
+    with open(raw, encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                return json.loads(line).get("volume_id")
+    return None
+
+
+def load(raws, legacy_root):
+    """Records from every probe, each tagged `_vol` with its volume.
+
+    Returns audio, containers, sidecars and {volume_id: (root, probe)},
+    where root is where the volume was mounted when scanned (for cue
+    sheets).
+    """
     audio, containers, sidecars = [], [], []
-    with open(RAW, encoding="utf-8") as fh:
+    vols = {}
+    for raw in raws:
+        meta = probe_meta(raw)
+        vid = meta.get("volume_id") or first_volume(raw) or LEGACY
+        if vid in vols:
+            sys.exit("two probes for volume %s: %s and %s"
+                     % (vid, vols[vid][1], raw))
+        vols[vid] = (meta.get("mount") if vid != LEGACY else legacy_root,
+                     raw)
+        _load_one(raw, vid, audio, containers, sidecars)
+    return audio, containers, sidecars, vols
+
+
+def _load_one(raw, vid, audio, containers, sidecars):
+    with open(raw, encoding="utf-8") as fh:
         for line in fh:
             r = json.loads(line)
+            if (r.get("volume_id") or LEGACY) != vid:
+                sys.exit("%s mixes volumes (%s in a probe of %s)"
+                         % (raw, r.get("volume_id") or LEGACY, vid))
+            r["_vol"] = vid
             base = os.path.basename(r["path"])
             if base.startswith("._"):          # macOS AppleDouble junk
                 continue
@@ -707,7 +777,17 @@ def load():
                 containers.append(r)
             else:
                 sidecars.append(r)
-    return audio, containers, sidecars
+
+
+def census_summary(raw):
+    """The census summary saved beside a volume's probe, if there is one."""
+    path = os.path.join(os.path.dirname(os.path.abspath(raw)),
+                        "census.summary.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
 
 
 def release_key(relpath):
@@ -730,7 +810,9 @@ def release_key(relpath):
 def parse_args():
     ap = argparse.ArgumentParser(
         description="Derive the faceted music manifest from a raw probe.")
-    ap.add_argument("--raw", default=RAW, help="raw_probe.jsonl from scan.py")
+    ap.add_argument("--raw", action="append", default=None,
+                    help="raw_probe.jsonl from scan.py; repeat it to merge "
+                         "one probe per volume")
     ap.add_argument("--out", default=OUTDIR, help="output directory")
     ap.add_argument("--root", default=MUSIC_ROOT,
                     help="music root the probe paths are relative to; "
@@ -745,7 +827,8 @@ def parse_args():
 def main():
     global RAW, OUTDIR, MUSIC_ROOT
     args = parse_args()
-    RAW, OUTDIR, MUSIC_ROOT = args.raw, args.out, args.root
+    raws = args.raw or [RAW]
+    RAW, OUTDIR, MUSIC_ROOT = raws[0], args.out, args.root
 
     colls = {}
     for spec in (args.collection if args.collection is not None
@@ -756,42 +839,42 @@ def main():
     CONFIG["genre_keywords"] = GENRE_KEYWORDS
 
     os.makedirs(OUTDIR, exist_ok=True)
-    audio, containers, sidecars = load()
+    audio, containers, sidecars, vols = load(raws, MUSIC_ROOT)
 
-    # ---- sidecars indexed by folder, for release-level provenance
+    # ---- sidecars indexed by (volume, folder), for release provenance
     side_by_dir = defaultdict(list)
     for s in sidecars:
-        side_by_dir[os.path.dirname(s["path"])].append(
+        side_by_dir[(s["_vol"], os.path.dirname(s["path"]))].append(
             os.path.basename(s["path"]))
 
-    # ---- group tracks into releases
+    # ---- group tracks into releases, never across volumes
     groups = defaultdict(list)
     for r in audio:
         key, disc_no, disc_sub = release_key(r["path"])
         r["_disc_dir_no"] = disc_no
         r["_disc_dir_sub"] = disc_sub
-        groups[key].append(r)
+        groups[(r["_vol"], key)].append(r)
     for c in containers:
         key, _, _ = release_key(c["path"])
-        groups.setdefault(key, [])
+        groups.setdefault((c["_vol"], key), [])
 
     works = {}
     releases = []
     all_tracks = []
 
-    for folder, items in sorted(groups.items()):
+    for (vol, folder), items in sorted(groups.items()):
         folder_name = folder.split("/")[-1] if folder else "(root)"
         top = folder.split("/")[0] if folder else ""
-        rel_id = sid("rel", folder)
+        rel_id = scoped_id("rel", vol, folder)
 
         # -------- release-level facets from the path
         colls = infer_collections(folder, CONFIG)
 
         cont = [c for c in containers
-                if release_key(c["path"])[0] == folder]
+                if c["_vol"] == vol and release_key(c["path"])[0] == folder]
         sides = []
-        for d, names in side_by_dir.items():
-            if d == folder or d.startswith(folder + "/"):
+        for (dv, d), names in side_by_dir.items():
+            if dv == vol and (d == folder or d.startswith(folder + "/")):
                 sides.extend(names)
         side_lower = [s.lower() for s in sides]
 
@@ -838,6 +921,7 @@ def main():
         primary_codec = majority(codecs)
         release = {
             "release_id": rel_id,
+            "volume_id": vol,
             "path": folder,
             "folder_name": folder_name,
             "title": album or re.sub(r"\s*[\[\({].*?[\]\)}]\s*", " ",
@@ -878,18 +962,29 @@ def main():
                                  for s in side_lower),
             "has_dr_analysis": any("dr" in s and s.endswith(".txt")
                                    for s in side_lower),
+            # what this copy's folder says on its own, kept per copy so the
+            # identity pass (M3) can merge evidence across drives
+            "folder_hints": {
+                "genre": infer_genre(folder, None, False, CONFIG),
+                "year": parse_folder_year(folder_name),
+                "collections": colls,
+                "source": "folder_path",
+            },
         }
 
         # -------- cue expansion for image releases
         cue_tracks = []
-        if is_container:
-            for d, names in side_by_dir.items():
+        vol_root = vols[vol][0]
+        if is_container and vol_root:
+            for (dv, d), names in side_by_dir.items():
+                if dv != vol:
+                    continue
                 if d != folder and not d.startswith(folder + "/"):
                     continue
                 for n in names:
                     if n.lower().endswith(".cue"):
                         cue_tracks.extend(parse_cue(
-                            os.path.join(MUSIC_ROOT, d, n)))
+                            os.path.join(vol_root, d, n)))
         release["cue_track_count"] = len(cue_tracks)
 
         # -------- tracks
@@ -931,8 +1026,9 @@ def main():
 
             bd = i.get("bits_per_raw_sample") or i.get("bits_per_sample")
             tr = {
-                "track_id": sid("trk", i["path"]),
+                "track_id": scoped_id("trk", vol, i["path"]),
                 "release_id": rel_id,
+                "volume_id": vol,
                 "path": i["path"],
                 "filename": os.path.basename(i["path"]),
                 "disc_number": i.get("_disc_dir_no")
@@ -1118,6 +1214,7 @@ def main():
             "key": key,
             "count": len(rs),
             "paths": [r["path"] for r in rs],
+            "volume_ids": [r["volume_id"] for r in rs],
             "quality": [r["quality_tier"] for r in rs],
             "sizes": sizes,
             "reclaimable_bytes": sum(sizes) - max(sizes) if sizes else 0,
@@ -1155,9 +1252,20 @@ def main():
             emit("same_title_review", "low", rs, rs[0]["title"])
 
     # ---- emit
+    vol_list = []
+    for vid in sorted(vols):
+        root, raw = vols[vid]
+        vol_list.append({
+            "volume_id": vid,
+            "root": root,
+            "probe": os.path.abspath(raw),
+            "releases": sum(1 for r in releases if r["volume_id"] == vid),
+            "tracks": sum(1 for t in all_tracks if t["volume_id"] == vid),
+        })
     manifest = {
-        "schema": "faceted-music-library/1.0",
-        "generated_from": MUSIC_ROOT,
+        "schema": SCHEMA,
+        "generated_from": (MUSIC_ROOT if set(vols) == {LEGACY}
+                           else "volumes"),
         "field_vocabulary": "Vorbis Comment / MusicBrainz Picard names",
         "entity_tiers": ["work", "recording(track)", "release"],
         "counts": {
@@ -1182,6 +1290,8 @@ def main():
                         + (w["title"] or "",)),
         "releases": releases,
         "duplicate_candidates": dupes,
+        "volumes": vol_list,
+        "files": {vid: census_summary(vols[vid][1]) for vid in sorted(vols)},
     }
 
     with open(os.path.join(OUTDIR, "library.json"), "w",
@@ -1198,7 +1308,7 @@ def main():
             "recording_year", "label", "catalog_number_release",
             "source_medium", "quality_tier", "codec", "bit_depth",
             "sample_rate", "channels", "duration_seconds", "size_bytes",
-            "isrc", "is_container_release"]
+            "isrc", "is_container_release", "volume_id"]
     relmap = {r["release_id"]: r for r in releases}
     with open(os.path.join(OUTDIR, "library.csv"), "w", encoding="utf-8-sig",
               newline="") as fh:

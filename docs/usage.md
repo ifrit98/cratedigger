@@ -22,6 +22,8 @@ cratedigger --help      # the commands below
 | `status` | config, artist profile, vocabulary, build state |
 | `artists` | list artist profiles |
 | `artists --create NAME` | create one, fetching id and life dates from MusicBrainz |
+| `volumes add PATH --alias NAME` | register a drive by its serial; see [consolidate.md](consolidate.md) |
+| `volumes list` / `volumes where NAME` | registered drives, and where each is mounted now |
 
 ```bash
 cratedigger init --library "D:\Music" --artist "Bill Evans"
@@ -40,8 +42,10 @@ cratedigger init --library "D:\Music" --artist "Bill Evans"
 | | |
 |---|---|
 | `all` | scan → build → views → browse |
+| `census --volume NAME` | list every file on a registered drive, by kind |
 | `scan` | probe every file. **The slow stage** (~750 files/min) |
-| `build` | derive the manifest. Seconds |
+| `scan --volume NAME` | probe a registered drive instead of the library |
+| `build` | derive the manifest, merging every scanned drive. Seconds |
 | `views` | generate playlists. Seconds |
 | `browse` | build the interactive browser |
 | `audit` | adversarial data checks; exits with the HIGH count |

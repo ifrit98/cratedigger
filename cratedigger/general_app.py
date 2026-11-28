@@ -17,6 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from browser_core import index_strings, write_html  # noqa: E402
+import volumes  # noqa: E402
 
 
 def compact(manifest):
@@ -78,6 +79,7 @@ def main():
 
     with open(args.manifest, encoding="utf-8") as fh:
         man = json.load(fh)
+    volumes.refuse_multi_volume(man, "browse")
 
     data = compact(man)
     data["root"] = os.path.abspath(args.root).replace("\\", "/")

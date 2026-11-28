@@ -22,6 +22,7 @@ import json
 import os
 import sys
 
+import volumes
 from browser_core import TEMPLATE_HEAD
 
 # Best first. Anything unrecognised sorts last, which keeps an unknown tier
@@ -292,6 +293,9 @@ def main():
 
     with open(args.manifest, encoding="utf-8") as fh:
         manifest = json.load(fh)
+    # Its script joins manifest paths to --root: wrong paths, on source
+    # drives, for a manifest merged from several volumes.
+    volumes.refuse_multi_volume(manifest, "duplicates")
 
     data = compact(manifest, args.root)
     if not data["clusters"]:

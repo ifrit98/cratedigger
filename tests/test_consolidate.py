@@ -34,12 +34,13 @@ sys.path.insert(0, HERE)
 from fixtures import messy  # noqa: E402
 
 # Milestones whose checks must pass. Add one when it lands.
-ENABLED = ("M0",)
+ENABLED = ("M0", "M1")
 
 CASE_COUNT = 18      # recomputed in main() from the enabled checks
 
 SCAN = os.path.join(PKG, "scan.py")
 BUILD = os.path.join(PKG, "build.py")
+CENSUS = os.path.join(PKG, "census.py")
 
 
 # ------------------------------------------------------------ measurements
@@ -327,42 +328,112 @@ def main():
             raise Needs("%s exists; write this check as part of %s"
                         % (module, milestone))
 
+        # Every M1 run sees the two fixture drives as volumes through the
+        # test map, and writes its output to `work`, outside both drives.
+        vid = {"A": "vol-test-A", "B": "vol-test-B"}
+        drive = made["drives"]
+        base_map = {drive[d]: vid[d] for d in "AB"}
+        work = os.path.join(tmp, "work")
+        os.makedirs(work)
+
+        def run_py(script, args, mapping=None):
+            env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            env["CRATEDIGGER_VOLUME_MAP"] = json.dumps(
+                base_map if mapping is None else mapping)
+            p = subprocess.run([sys.executable, script] + list(args),
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, env=env)
+            return p.returncode, p.stdout.decode("utf-8", "replace")
+
+        def jsonl(path):
+            if not os.path.exists(path):
+                return []
+            with open(path, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+
         scanned = {}
 
         def scan_drive(letter):
-            """Run today's scan.py on one drive; cache the probe."""
+            """scan.py --volume on one drive; cached."""
             if letter not in scanned:
-                out = os.path.join(tmp, "probe_%s.jsonl" % letter)
-                p = subprocess.run(
-                    [sys.executable, SCAN, "--root", made["drives"][letter],
-                     "--out", out, "--workers", "2"],
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-                recs = []
-                if os.path.exists(out):
-                    with open(out, encoding="utf-8") as fh:
-                        recs = [json.loads(line) for line in fh if line.strip()]
-                scanned[letter] = (p.returncode, recs, out)
+                out = os.path.join(work, "probe_%s.jsonl" % letter)
+                rc, text = run_py(SCAN, ["--root", drive[letter],
+                                         "--volume", vid[letter],
+                                         "--out", out, "--workers", "2"])
+                scanned[letter] = (rc, jsonl(out), out, text)
             return scanned[letter]
 
+        censused = {}
+
+        def census_drive(letter):
+            if letter not in censused:
+                out = os.path.join(work, "census_%s.jsonl" % letter)
+                rc, text = run_py(CENSUS, ["--root", drive[letter],
+                                           "--volume", vid[letter],
+                                           "--out", out, "--sniff"])
+                summary = {}
+                sp = out[:-len(".jsonl")] + ".summary.json"
+                if os.path.exists(sp):
+                    with open(sp, encoding="utf-8") as fh:
+                        summary = json.load(fh)
+                censused[letter] = (rc, jsonl(out), summary, text)
+            return censused[letter]
+
+        built = {}
+
+        def build(letters):
+            key = "".join(letters)
+            if key not in built:
+                out = os.path.join(work, "build_" + key)
+                args = []
+                for letter in letters:
+                    args += ["--raw", scan_drive(letter)[2]]
+                rc, text = run_py(BUILD, args + ["--out", out])
+                lib = {}
+                if os.path.exists(os.path.join(out, "library.json")):
+                    with open(os.path.join(out, "library.json"),
+                              encoding="utf-8") as fh:
+                        lib = json.load(fh)
+                built[key] = (rc, lib, text)
+            return built[key]
+
+        def m1_tidy_album():
+            rc, lib, text = build(["A"])
+            folder = os.path.dirname(cases["1"]["files"][0][1])
+            rs = [r for r in lib.get("releases", [])
+                  if r.get("path") == folder]
+            if rc or len(rs) != 1:
+                return False, "rc %s, %d releases at %s" % (rc, len(rs),
+                                                            folder)
+            r = rs[0]
+            tracks = r["tracks"]
+            ok = (r["volume_id"] == vid["A"] and r["title"] == "Album One"
+                  and len(tracks) == 3
+                  and all(t["codec"] == "flac" and t["volume_id"] == vid["A"]
+                          and t["quality_tier"] == "Redbook"
+                          for t in tracks)
+                  and [t["path"] for t in tracks]
+                  == [ref[1] for ref in cases["1"]["files"]])
+            return ok, "%s, %d tracks, %s" % (
+                r["volume_id"], len(tracks),
+                sorted({t["quality_tier"] for t in tracks}))
+        record("M1", "case 1: the tidy album is a release on volume A",
+               m1_tidy_album)
+
         def m1_formats():
-            rc, recs, _ = scan_drive("A")
+            rc, recs, _, text = scan_drive("A")
             seen = {r.get("path") for r in recs}
             missing = [rel for _d, rel in cases["7"]["files"]
                        if rel not in seen]
-            return rc == 0 and not missing, "unseen: %s" % missing
+            unmarked = [r["path"] for r in recs
+                        if r.get("volume_id") != vid["A"]]
+            return (rc == 0 and not missing and not unmarked,
+                    "unseen: %s; no volume: %s; %s"
+                    % (missing, unmarked[:2], text[-200:] if rc else ""))
         record("M1", "case 7: the scan sees every audio format", m1_formats)
 
         def m1_tiers():
-            rc, recs, raw = scan_drive("A")
-            out = os.path.join(tmp, "build_A")
-            os.makedirs(out, exist_ok=True)
-            subprocess.run([sys.executable, BUILD, "--raw", raw, "--out", out,
-                            "--root", made["drives"]["A"]],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-            with open(os.path.join(out, "library.json"), encoding="utf-8") as fh:
-                lib = json.load(fh)
+            rc, lib, text = build(["A"])
             tiers = {}
             for r in lib.get("releases", []):
                 for t in r.get("tracks", []):
@@ -373,38 +444,262 @@ def main():
                              "02 ALAC.m4a": "Redbook"}, str(tiers)
         record("M1", "case 8: AAC is Lossy, ALAC is Redbook", m1_tiers)
 
+        def m1_two_volumes():
+            rc, lib, text = build(["A", "B"])
+            folder = os.path.dirname(cases["9"]["files"][0][1])
+            rs = [r for r in lib.get("releases", [])
+                  if r.get("path") == folder]
+            by_vol = {r.get("volume_id"): r for r in rs}
+            if rc or len(rs) != 2 or set(by_vol) != set(vid.values()):
+                return False, "rc %s, %d releases at %s: %s" % (
+                    rc, len(rs), folder, sorted(by_vol))
+            a, b = by_vol[vid["A"]], by_vol[vid["B"]]
+            own = all(t.get("volume_id") == r["volume_id"]
+                      and t.get("release_id") == r["release_id"]
+                      for r in rs for t in r["tracks"])
+            ok = (a["release_id"] != b["release_id"]
+                  and a["tracks"][0]["track_id"] != b["tracks"][0]["track_id"]
+                  and a["track_count"] == b["track_count"] == 1 and own
+                  # the cover exists on drive B only
+                  and b["has_cover_art"] and not a["has_cover_art"])
+            return ok, "cover A=%s B=%s, tracks own=%s" % (
+                a["has_cover_art"], b["has_cover_art"], own)
+        record("M1", "case 9: same path on two volumes, two releases",
+               m1_two_volumes)
+
         def m1_truncated():
             # ffprobe reads only the header, and a truncated FLAC's header
             # still claims the full length: it probes as healthy. All the
             # scan can promise is to survive it. Catching the damage takes a
             # full decode -- the M2 check below.
-            rc, recs, _ = scan_drive("A")
+            rc, recs, _, _ = scan_drive("A")
             rel = cases["11"]["files"][0][1]
             rec = next((r for r in recs if r.get("path") == rel), None)
             return rc == 0 and rec is not None, str(rec)[:80]
         record("M1", "case 11: scan survives a truncated file", m1_truncated)
 
+        def m1_census_kinds():
+            rc, rows, summary, text = census_drive("A")
+            by_path = {r["path"]: r for r in rows}
+            want = {"zip": "archive", "iso": "container", "mkv": "video"}
+            got, opened = {}, []
+            for _d, rel in cases["12"]["files"]:
+                r = by_path.get(rel, {})
+                got[rel.rsplit(".", 1)[1]] = r.get("kind")
+                if "sniff" in r:
+                    opened.append(rel)
+            if "12:mkv" in made["skipped"]:
+                want.pop("mkv")
+            lost = by_path.get(cases["12"]["info"]["mislabelled"], {})
+            found = [x["path"] for x in summary.get(
+                "audio_under_other_names", [])]
+            return (rc == 0 and got == want and not opened
+                    and lost.get("kind") == "other"
+                    and lost.get("sniff") == "flac"
+                    and found == [cases["12"]["info"]["mislabelled"]],
+                    "%s; opened: %s; sniffed %s" % (got, opened, found))
+        record("M1", "case 12: census lists zip, iso, mkv by kind",
+               m1_census_kinds)
+
         def m1_junk():
-            rc, recs, _ = scan_drive("A")
-            junk = [r["path"] for r in recs
-                    if os.path.basename(r.get("path", "")).startswith("._")
-                    or os.path.basename(r.get("path", "")) in
-                    (".DS_Store", "Thumbs.db", "desktop.ini")]
-            return rc == 0 and not junk, str(junk)
-        record("M1", "case 13: OS junk is never probed", m1_junk)
+            rc, recs, _, _ = scan_drive("A")
+            probed = [r["path"] for r in recs
+                      if os.path.basename(r.get("path", "")).startswith("._")
+                      or os.path.basename(r.get("path", "")) in
+                      (".DS_Store", "Thumbs.db", "desktop.ini")]
+            crc, rows, _, _ = census_drive("A")
+            kinds = {r["path"]: r["kind"] for r in rows}
+            junk = {rel: kinds.get(rel) for _d, rel in cases["13"]["files"]}
+            bin_dir = cases["13"]["info"]["junk_dir"]
+            bin_row = [r for r in rows if r["path"] == bin_dir]
+            in_bin = [r["path"] for r in recs + rows
+                      if r["path"].startswith(bin_dir + "/")]
+            ok = (rc == 0 and crc == 0 and not probed
+                  and set(junk.values()) == {"os_junk"}
+                  and len(bin_row) == 1 and bin_row[0].get("dir")
+                  and bin_row[0]["kind"] == "os_junk"
+                  and bin_row[0].get("walked") is False and not in_bin)
+            return ok, "probed %s; bin %s; census %s" % (
+                probed + in_bin, bin_row, junk)
+        record("M1", "case 13: OS junk counted by census, never probed",
+               m1_junk)
 
         def m1_dsd():
-            rc, recs, _ = scan_drive("A")
+            rc, recs, _, _ = scan_drive("A")
             dsd = {os.path.basename(r["path"]): r.get("codec") for r in recs
                    if r.get("path", "").endswith(".dsf")}
             return (len(dsd) == 2 and all(
                 (c or "").startswith("dsd") for c in dsd.values()), str(dsd))
         record("M1", "case 15: DSF files scanned as DSD", m1_dsd)
 
-        record("M1", "case 9: same path on two volumes, two releases",
-               lambda: needs("volumes.py", "M1"))
-        record("M1", "case 12: census lists zip, iso, mkv by kind",
-               lambda: needs("census.py", "M1"))
+        def m1_census_complete():
+            rc, rows, summary, _ = census_drive("A")
+            bin_dir = cases["13"]["info"]["junk_dir"]
+            on_disk = set()
+            for dirpath, _dirs, names in os.walk(drive["A"]):
+                for n in names:
+                    rel = os.path.relpath(os.path.join(dirpath, n),
+                                          drive["A"]).replace("\\", "/")
+                    if not rel.startswith(bin_dir + "/"):
+                        on_disk.add(rel)
+            listed = {r["path"] for r in rows if not r.get("dir")}
+            ok = (rc == 0 and listed == on_disk
+                  and summary.get("files") == len(on_disk)
+                  and summary.get("volume_id") == vid["A"]
+                  and not summary.get("image_first"))
+            return ok, "%d on disk, %d listed, missing %s" % (
+                len(on_disk), len(listed), sorted(on_disk - listed)[:3])
+        record("M1", "census accounts for every file on the drive",
+               m1_census_complete)
+
+        def m1_from_census():
+            census_drive("A")
+            out = os.path.join(work, "probe_A_from_census.jsonl")
+            rc, text = run_py(SCAN, [
+                "--root", drive["A"], "--volume", vid["A"], "--out", out,
+                "--from-census", os.path.join(work, "census_A.jsonl")])
+            walked = {r["path"] for r in scan_drive("A")[1]}
+            listed = {r["path"]: r for r in jsonl(out)}
+            lost = cases["12"]["info"]["mislabelled"]
+            # the same files, plus the one only a sniff recognises as audio
+            return (rc == 0 and walked and set(listed) == walked | {lost}
+                    and listed[lost].get("codec") == "flac", (
+                        "differ: %s" % sorted(walked ^ set(listed))[:3]))
+        record("M1", "scan from the census matches a walking scan",
+               m1_from_census)
+
+        moved = os.path.join(tmp, "remount", "driveA moved")
+
+        def remount_map():
+            return {moved: vid["A"], drive["B"]: vid["B"]}
+
+        def m1_remount():
+            rc0, recs, out, _ = scan_drive("A")
+            shutil.copytree(drive["A"], moved)       # copy2 keeps mtimes
+            again = os.path.join(work, "probe_A_remount.jsonl")
+            shutil.copyfile(out, again)
+            shutil.copyfile(out + ".index.json", again + ".index.json")
+            rc, text = run_py(SCAN, ["--root", moved, "--volume", vid["A"],
+                                     "--out", again, "--workers", "2"],
+                              remount_map())
+            n = sum(1 for r in recs if r.get("kind") == "audio")
+            same = (sorted(json.dumps(r, sort_keys=True) for r in recs)
+                    == sorted(json.dumps(r, sort_keys=True)
+                              for r in jsonl(again)))
+            return (rc == 0 and ("reusing %d, probing 0" % n) in text
+                    and same, text.strip().splitlines()[-1][:80])
+        record("M1", "a volume mounted elsewhere re-probes nothing",
+               m1_remount)
+
+        def m1_subroot():
+            rc0, recs, out, _ = scan_drive("A")
+            again = os.path.join(work, "probe_A_sub.jsonl")
+            shutil.copyfile(out, again)
+            shutil.copyfile(out + ".index.json", again + ".index.json")
+            rc, text = run_py(SCAN, ["--root", os.path.join(drive["A"], "DSD"),
+                                     "--volume", vid["A"], "--out", again])
+            paths = sorted(r["path"] for r in jsonl(again))
+            return (rc == 0 and "previous scan" not in text
+                    and paths == ["DSD/01 DSD64.dsf", "DSD/02 DSD512.dsf"],
+                    str(paths))
+        record("M1", "another folder on the volume keeps its own cache",
+               m1_subroot)
+
+        def m1_wrong_volume():
+            out = os.path.join(work, "wrong.jsonl")
+            rc, text = run_py(SCAN, ["--root", drive["B"], "--volume",
+                                     vid["A"], "--out", out])
+            return (rc != 0 and "refusing" in text
+                    and not os.path.exists(out), text.strip()[-80:])
+        record("M1", "scan refuses a root on another volume",
+               m1_wrong_volume)
+
+        def m1_out_on_source():
+            bad = os.path.join(drive["A"], "out")
+            rc1, t1 = run_py(SCAN, ["--root", drive["A"], "--volume",
+                                    vid["A"], "--out",
+                                    os.path.join(bad, "probe.jsonl")])
+            rc2, t2 = run_py(CENSUS, ["--root", drive["A"], "--volume",
+                                      vid["A"], "--out",
+                                      os.path.join(bad, "census.jsonl")])
+            return (rc1 != 0 and rc2 != 0 and not os.path.exists(bad),
+                    (t1 + t2).strip()[-80:])
+        record("M1", "census and scan refuse output on the source",
+               m1_out_on_source)
+
+        def m1_readonly():
+            if is_root():
+                raise Skip("running as root, which ignores permissions")
+            if not os.path.isdir(moved):
+                shutil.copytree(drive["A"], moved)
+            messy.set_readonly(moved)
+            try:
+                rc1, t1 = run_py(CENSUS, [
+                    "--root", moved, "--volume", vid["A"], "--out",
+                    os.path.join(work, "ro_census.jsonl")], remount_map())
+                rc2, t2 = run_py(SCAN, [
+                    "--root", moved, "--volume", vid["A"], "--out",
+                    os.path.join(work, "ro_probe.jsonl")], remount_map())
+            finally:
+                messy.clear_readonly(moved)
+            return rc1 == 0 and rc2 == 0, (t1 + t2).strip()[-80:]
+        record("M1", "census and scan finish on a read-only drive",
+               m1_readonly)
+
+        def m1_legacy_ids():
+            # The pre-volume formula, written out here rather than imported,
+            # so a change to build.py cannot move both sides at once.
+            def old(prefix, path):
+                return prefix + "_" + hashlib.sha1(
+                    path.encode("utf-8")).hexdigest()[:12]
+            raw = os.path.join(work, "legacy.jsonl")
+            out = os.path.join(work, "build_legacy")
+            rc1, _ = run_py(SCAN, ["--root", drive["A"], "--out", raw])
+            rc2, text = run_py(BUILD, ["--raw", raw, "--out", out,
+                                       "--root", drive["A"]])
+            with open(os.path.join(out, "library.json"),
+                      encoding="utf-8") as fh:
+                lib = json.load(fh)
+            bad = []
+            for r in lib["releases"]:
+                if r["release_id"] != old("rel", r["path"]) \
+                        or r["volume_id"] != "legacy":
+                    bad.append(r["path"])
+                for t in r["tracks"]:
+                    if t["track_id"] != old("trk", t["path"]):
+                        bad.append(t["path"])
+            ok = (rc1 == 0 and rc2 == 0 and not bad and lib["releases"]
+                  and lib["schema"] == "faceted-music-library/2.0"
+                  and [v["volume_id"] for v in lib["volumes"]] == ["legacy"])
+            return ok, "moved: %s" % bad[:3]
+        record("M1", "legacy IDs keep the pre-volume formula", m1_legacy_ids)
+
+        def m1_merged_refused():
+            # Each of these joins manifest paths to one --root: for a merged
+            # manifest that names the wrong files, on source drives.
+            build(["A", "B"])
+            out = os.path.join(work, "build_AB")
+            man = os.path.join(out, "library.json")
+            runs = {
+                "views": run_py(os.path.join(PKG, "views.py"),
+                                ["--out", out, "--root", drive["A"]]),
+                "browse": run_py(os.path.join(PKG, "general_app.py"), [
+                    "--manifest", man, "--root", drive["A"], "--out",
+                    os.path.join(work, "browser.html")]),
+                "duplicates": run_py(os.path.join(PKG, "duplicates_app.py"), [
+                    "--manifest", man, "--root", drive["A"], "--out",
+                    os.path.join(work, "dupes.html")]),
+            }
+            wrong = [k for k, (rc, text) in runs.items()
+                     if rc == 0 or "several volumes" not in text]
+            made_files = [f for f in ("browser.html", "dupes.html")
+                          if os.path.exists(os.path.join(work, f))]
+            return (not wrong and not made_files
+                    and not os.path.exists(os.path.join(out, "views")),
+                    "did not refuse: %s %s" % (wrong, made_files))
+        record("M1", "views, browser, duplicates refuse a merged manifest",
+               m1_merged_refused)
+
         record("M2", "case 3: retagged copy shares its audio checksum",
                lambda: needs("hashes.py", "M2"))
         # ffmpeg exits 0 and still prints an MD5 for a truncated FLAC; the
@@ -428,7 +723,7 @@ def main():
         record("M6", "case 17: verify reports the corrupted copy",
                lambda: needs("verify.py", "M6"))
     finally:
-        for d in ("fixture", "again", "ro"):
+        for d in ("fixture", "again", "ro", "remount"):
             path = os.path.join(tmp, d)
             if os.path.isdir(path):
                 messy.clear_readonly(path)

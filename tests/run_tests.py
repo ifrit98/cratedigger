@@ -18,7 +18,8 @@ sys.path.insert(0, HERE)
 
 SUITES = ["test_credits", "test_dates", "test_sessions", "test_scan",
           "test_portability", "test_tags", "test_export",
-          "test_fingerprint", "test_artist_profile", "test_consolidate"]
+          "test_fingerprint", "test_artist_profile", "test_volumes",
+          "test_consolidate"]
 
 
 def main():

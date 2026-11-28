@@ -29,6 +29,8 @@ import json
 import os
 import sys
 
+import volumes
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Installed, the package lives in site-packages, which is a poor
 # place to hand-edit curated vocabulary. CRATEDIGGER_VOCAB points
@@ -445,6 +447,9 @@ def main():
         print("%d 'apply' rows into the manifest." % counts.get("apply", 0))
 
     if args.tags:
+        # A tag plan's paths are joined to one --root by tags.py; for a
+        # merged manifest they would land on the wrong files.
+        volumes.refuse_multi_volume(manifest, "apply --tags")
         stage_tags(args, manifest, rows)
     return 0
 

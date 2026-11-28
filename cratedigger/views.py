@@ -9,6 +9,8 @@ import os
 import re
 from collections import defaultdict
 
+import volumes
+
 OUTDIR = os.path.join(os.getcwd(), "output")
 ROOT = os.getcwd()
 VIEWS = os.path.join(OUTDIR, "views")
@@ -90,6 +92,7 @@ def main():
 
     with open(os.path.join(OUTDIR, "library.json"), encoding="utf-8") as fh:
         m = json.load(fh)
+    volumes.refuse_multi_volume(m, "views")
 
     relmap = {r["release_id"]: r for r in m["releases"]}
     workmap = {w["work_id"]: w for w in m["works"]}

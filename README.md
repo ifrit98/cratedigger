@@ -241,6 +241,7 @@ caught.
 | [troubleshooting.md](docs/troubleshooting.md) | symptom → cause → fix |
 | [coltrane.md](docs/coltrane.md) | the Coltrane archive: model, sources, reconciliation |
 | [toolkit.md](docs/toolkit.md) | the general mixed-library pipeline |
+| [consolidate.md](docs/consolidate.md) | bringing several old drives into one catalogue, read-only so far |
 | [platform.md](docs/platform.md) | what is proven on which OS, and what is only believed |
 
 ## Layout
