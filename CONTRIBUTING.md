@@ -73,7 +73,12 @@ Stated because each is a plausible-sounding trap, and each has been proposed:
 - **Not a tagger by default.** Tag writing is opt-in, never the default.
 - **Not a downloader.**
 - **Not a beets competitor** on catalogue matching. Different problem.
-- **Not cloud.** Local-first; the panel binds to localhost by design.
+- **Not cloud.** Local-first. The panel, which runs commands, binds to
+  localhost by design. The NAS service (M10) is the one exception: it
+  listens on the NAS's network interfaces, set explicitly in its compose
+  file (the code's default is localhost). It is read-only and has no
+  login, so it serves the catalogue and status pages only, never audio
+  or other files from the library; its play links open Navidrome.
 
 See [docs/PRD.md](docs/PRD.md) for who this is for and why the scope is drawn
 where it is.

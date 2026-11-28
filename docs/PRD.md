@@ -61,7 +61,12 @@ Stated because each is a plausible-sounding trap:
   and undo, never the default posture.
 - **Not a downloader or acquirer.**
 - **Not a beets competitor** on catalogue matching. Different problem.
-- **Not cloud.** Local-first; the panel binds to localhost by design.
+- **Not cloud.** Local-first. The panel, which runs commands, binds to
+  localhost by design. The NAS service (M10) is the one exception: it
+  listens on the NAS's network interfaces, set explicitly in its compose
+  file (the code's default is localhost). It is read-only and has no
+  login, so it serves the catalogue and status pages only, never audio
+  or other files from the library; its play links open Navidrome.
 - **Not a general database front-end.** The facets are opinionated because
   the domain is.
 
