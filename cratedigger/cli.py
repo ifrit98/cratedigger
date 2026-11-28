@@ -18,6 +18,7 @@ Commands
   volumes   register drives by serial; list them and where they are now
   census    list every file on a registered drive, by kind
   hash      file and audio checksums for a registered drive
+  quality   measure whether a drive's lossless files are what they claim
   scan      probe every audio file            (the slow stage)
   build     derive the manifest; merges every scanned drive
   views     generate the playlist splines     (seconds)
@@ -562,6 +563,25 @@ def cmd_hash(args):
     run("hashes.py", argv, f"checksums for {v['alias']}")
 
 
+def cmd_quality(args):
+    cfg = load_config()
+    v, mount = connected_volume(cfg, args.volume)
+    vdir = volume_dir(cfg, v["id"])
+    probe = os.path.join(vdir, "raw_probe.jsonl")
+    if not os.path.exists(probe):
+        sys.exit(f"no scan of {v['alias']} yet -- run:  "
+                 f"{PROG} scan --volume {v['alias']}")
+    argv = ["--root", mount, "--volume", v["id"], "--probe", probe,
+            "--hashes", os.path.join(vdir, "hashes.jsonl"),
+            "--out", os.path.join(vdir, "quality.jsonl"),
+            "--workers", str(args.workers)]
+    for name, value in sorted((cfg.get("quality_thresholds") or {}).items()):
+        argv += ["--threshold", f"{name}={value}"]
+    if args.retry_errors:
+        argv.append("--retry-errors")
+    run("quality.py", argv, f"quality of {v['alias']}")
+
+
 def cmd_scan(args):
     cfg = load_config()
     out = out_dir(cfg)
@@ -621,6 +641,15 @@ def cmd_build(args):
     for r in raws:
         argv += ["--raw", r]
     argv += ["--out", out]
+    idc = dict(cfg.get("identity") or {})
+    order = [v["id"] for v in cfg.get("volumes", [])]
+    by_alias = {v["alias"]: v["id"] for v in cfg.get("volumes", [])}
+    if idc.get("prefer_volumes"):
+        order = [by_alias.get(x, x) for x in idc["prefer_volumes"]]
+    idc["prefer_volumes"] = order
+    if cfg.get("quality_thresholds"):
+        idc["quality_thresholds"] = cfg["quality_thresholds"]
+    argv += ["--identity-config", json.dumps(idc, sort_keys=True)]
     if cfg.get("library"):
         argv += ["--root", cfg["library"]]
     run("build.py", argv, "deriving model")
@@ -708,8 +737,12 @@ def cmd_duplicates(args):
     if not os.path.exists(man):
         sys.exit(f"no manifest yet -- run:  {PROG} build")
     html = os.path.join(out, "duplicates.html")
-    run("duplicates_app.py", ["--manifest", man, "--out", html,
-                              "--root", library_root(cfg)], "duplicate clusters")
+    argv = ["--manifest", man, "--out", html]
+    with open(man, encoding="utf-8") as fh:
+        merged = "identity" in json.load(fh)
+    if not merged:
+        argv += ["--root", library_root(cfg)]
+    run("duplicates_app.py", argv, "duplicate clusters")
     print(f"\n  {html}")
     if args.open:
         try:
@@ -896,7 +929,9 @@ def cmd_results(args):
                        ("raw_probe.jsonl", "the drive's probe; hours to "
                         "rebuild on an old drive"),
                        ("hashes.jsonl", "file and audio checksums; a full "
-                        "read of the drive")):
+                        "read of the drive"),
+                       ("quality.jsonl", "measured quality of its lossless "
+                        "files")):
             path = os.path.join(vroot, vid, f)
             if os.path.exists(path):
                 found += 1
@@ -1061,6 +1096,13 @@ def build_parser():
     p.add_argument("--retry-errors", action="store_true")
     p.add_argument("--workers", type=int, default=2)
     p.set_defaults(fn=cmd_hash)
+
+    p = sub.add_parser("quality", help="measure whether a drive's lossless "
+                       "files are what they claim")
+    p.add_argument("--volume", required=True, metavar="ALIAS")
+    p.add_argument("--retry-errors", action="store_true")
+    p.add_argument("--workers", type=int, default=2)
+    p.set_defaults(fn=cmd_quality)
 
     p = sub.add_parser("scan", help="probe every audio file")
     p.add_argument("--workers", type=int, default=None,

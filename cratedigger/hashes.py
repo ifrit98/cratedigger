@@ -54,9 +54,9 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import census
+import rowstore
 import volumes
 
 INDEX_VERSION = 1
@@ -321,63 +321,11 @@ def hash_file(task):
 
 # ------------------------------------------------------- cache and output
 
-def index_path(out):
-    return out + ".index.json"
+index_path = rowstore.index_path
 
 
 def load_rows(out, vid):
-    """Rows from an earlier (possibly interrupted) run of this volume."""
-    try:
-        with open(index_path(out), encoding="utf-8") as fh:
-            meta = json.load(fh)
-        if meta.get("version") != INDEX_VERSION or \
-                meta.get("volume_id") != vid:
-            return {}
-    except (OSError, ValueError):
-        pass        # an interrupted run leaves no index; the rows decide
-    rows = {}
-    try:
-        with open(out, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue            # the half-written last line of a crash
-                if r.get("volume_id") != vid or not r.get("path"):
-                    return {}
-                rows[r["path"]] = r
-    except OSError:
-        return {}
-    return rows
-
-
-def reusable(row, full, retry_errors):
-    if row is None or (row.get("error") and retry_errors):
-        return False
-    try:
-        st = os.stat(full)
-    except OSError:
-        return False
-    return row.get("size") == st.st_size and row.get("mtime") == \
-        int(st.st_mtime)
-
-
-def write_index(out, meta):
-    tmp = index_path(out) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(meta, fh, indent=1)
-    os.replace(tmp, index_path(out))
-
-
-def compact(out, rows):
-    tmp = out + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        for path in sorted(rows):
-            fh.write(json.dumps(rows[path], ensure_ascii=False,
-                                sort_keys=True) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, out)
+    return rowstore.load_rows(out, vid, INDEX_VERSION)
 
 
 def read_census(path, vid):
@@ -396,26 +344,8 @@ def read_census(path, vid):
 
 def read_probe(path):
     """{path: stream info} from the volume's scan, when there is one."""
-    out = {}
-    if not path or not os.path.exists(path):
-        return out
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if r.get("kind") == "audio" and not r.get("error"):
-                out[r["path"]] = r
-    return out
-
-
-def fmt_eta(seconds):
-    if seconds is None:
-        return "?"
-    m, s = divmod(int(seconds), 60)
-    h, m = divmod(m, 60)
-    return "%dh%02dm" % (h, m) if h else "%dm%02ds" % (m, s)
+    return rowstore.read_by_path(
+        path, lambda r: r.get("kind") == "audio" and not r.get("error"))
 
 
 def main():
@@ -456,72 +386,28 @@ def main():
 
     probe = read_probe(args.probe)
     rows = load_rows(out, vid)
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     todo, reused = [], 0
     for rel, kind in listing:
         full = os.path.join(base, *rel.split("/"))
         old = rows.get(rel)
-        if reusable(old, full, args.retry_errors) and old.get("kind") == kind:
+        if rowstore.reusable(old, full, args.retry_errors) \
+                and old.get("kind") == kind:
             reused += 1
             continue
         p = probe.get(rel)
-        if p and not reusable(p, full, False):
+        if p and not rowstore.reusable(p, full):
             p = None
         todo.append((full, rel, kind, vid, p))
-    total_bytes = 0
-    for t in todo:
-        try:
-            total_bytes += os.path.getsize(t[0])
-        except OSError:
-            pass
     print("volume %s at %s: %d files, %d already hashed, %d to read "
           "(%.2f GB)" % (vid, info["mount"], len(listing), reused, len(todo),
-                         total_bytes / 1e9), flush=True)
-
-    # until this run finishes, no earlier run's "complete" stands
-    write_index(out, {"version": INDEX_VERSION, "volume_id": vid,
-                      "complete": False, "all": bool(args.all)})
-    # a crash can leave a half-written last line; start on a fresh one
-    try:
-        with open(out, "rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            if fh.tell():
-                fh.seek(-1, os.SEEK_END)
-                ragged = fh.read(1) != b"\n"
-            else:
-                ragged = False
-    except OSError:
-        ragged = False
-    stop_after = int(os.environ.get(STOP_ENV) or 0)
-    done = done_bytes = 0
-    t0 = last = time.time()
-    with open(out, "a", encoding="utf-8") as fh:
-        if ragged:
-            fh.write("\n")
-        with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-            for row in pool.map(hash_file, todo):
-                fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True)
-                         + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-                rows[row["path"]] = row
-                done += 1
-                done_bytes += row.get("size") or 0
-                if stop_after and done >= stop_after:
-                    os._exit(3)          # a test standing in for a crash
-                now = time.time()
-                if now - last >= 10 or done == len(todo):
-                    last = now
-                    rate = done_bytes / max(now - t0, 1e-6)
-                    eta = ((total_bytes - done_bytes) / rate) if rate else None
-                    print("  %d/%d files, %.2f/%.2f GB, about %s left"
-                          % (done, len(todo), done_bytes / 1e9,
-                             total_bytes / 1e9, fmt_eta(eta)), flush=True)
+                         rowstore.total_size(todo) / 1e9), flush=True)
+    done = rowstore.run(out, vid, INDEX_VERSION, rows, todo, hash_file,
+                        args.workers, STOP_ENV, {"all": bool(args.all)})
 
     # one row per file still in the census, sorted: rows an earlier --all
     # run made for non-audio files stay; rows for files now gone do not
     keep = {p: r for p, r in rows.items() if p in on_census}
-    compact(out, keep)
+    rowstore.compact(out, keep)
 
     current = [keep[rel] for rel, _k in listing if rel in keep]
     damaged = [r["path"] for r in current if r.get("damaged")]
@@ -532,7 +418,7 @@ def main():
             "counts": {"files": len(listing), "reused": reused,
                        "read": done, "damaged": len(damaged),
                        "errors": len(errors)}}
-    write_index(out, meta)
+    rowstore.write_index(out, meta)
 
     print("done. %d read, %d reused, %d damaged, %d errors -> %s"
           % (done, reused, len(damaged), len(errors), out))

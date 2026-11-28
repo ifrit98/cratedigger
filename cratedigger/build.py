@@ -23,6 +23,7 @@ from collections import Counter, defaultdict
 
 import census
 import credits
+import identity
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RAW = os.path.join(HERE, "raw_probe.jsonl")
@@ -811,6 +812,9 @@ def parse_args():
     ap.add_argument("--root", default=MUSIC_ROOT,
                     help="music root the probe paths are relative to; "
                          "needed to read .cue sheets")
+    ap.add_argument("--identity-config", default=None, metavar="JSON",
+                    help="settings for the duplicate ladder: prefer_volumes, "
+                         "quality_thresholds and identity.DEFAULTS' keys")
     ap.add_argument("--collection", action="append", default=None,
                     metavar="NAME[=RATING]",
                     help="top-level folder to treat as a curated set, "
@@ -1245,6 +1249,12 @@ def main():
         if len(rs) > 1:
             emit("same_title_review", "low", rs, rs[0]["title"])
 
+    # ---- the identity ladder, when the volumes have checksums
+    ident = identity.run(releases, vols, dupes,
+                         json.loads(args.identity_config)
+                         if args.identity_config else None)
+    conflict_rows = ident.pop("_conflict_rows") if ident else []
+
     # ---- emit
     vol_list = []
     for vid in sorted(vols):
@@ -1287,6 +1297,8 @@ def main():
         "volumes": vol_list,
         "files": {vid: census_summary(vols[vid][1]) for vid in sorted(vols)},
     }
+    if ident:
+        manifest["identity"] = ident
 
     with open(os.path.join(OUTDIR, "library.json"), "w",
               encoding="utf-8") as fh:
@@ -1384,6 +1396,23 @@ def main():
                         " | ".join(str(q) for q in d["quality"]),
                         " | ".join(d["paths"])])
 
+    # a decision sheet: where copies of one release disagree. Nothing in it
+    # is applied; the keeper's entry keeps every value with its sources.
+    if ident:
+        with open(os.path.join(OUTDIR, "identity_conflicts.csv"), "w",
+                  encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["cluster", "scope", "recording", "field", "value",
+                        "copies", "sources"])
+            for c in conflict_rows:
+                for v in c["values"]:
+                    val = v["value"]
+                    w.writerow([c["cluster"], c["scope"],
+                                c.get("recording", ""), c["field"],
+                                " | ".join(val) if isinstance(val, list)
+                                else val, len(v["sources"]),
+                                " | ".join(v["sources"])])
+
     print(json.dumps(manifest["counts"], indent=2))
     print("\ncoverage:")
     n = len(all_tracks)
@@ -1393,6 +1422,12 @@ def main():
         print(f"  {f:20s} {c*100//n:3d}%  ({c}/{n})")
     n_high = sum(1 for d in dupes if d["confidence"] == "high")
     print(f"\nduplicate clusters: {len(dupes)} ({n_high} high-confidence)")
+    if ident:
+        ic = ident["counts"]
+        print(f"identity: {ic['recordings']} recordings on more than one "
+              f"file, {ic['release_clusters']} release clusters, "
+              f"{ic['review_clusters']} for review, {ic['conflicts']} "
+              f"conflicts -> identity_conflicts.csv")
     print(f"wrote -> {OUTDIR}")
 
 

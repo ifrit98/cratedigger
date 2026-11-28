@@ -260,6 +260,8 @@ def main():
                  "ffmpeg/ffprobe not found")
             skip("cli: hash needs a census, then checksums the drive",
                  "ffmpeg/ffprobe not found")
+            skip("cli: quality, build with identity, duplicates on drives",
+                 "ffmpeg/ffprobe not found")
         else:
             album = os.path.join(drive, "Artist", "Album")
             os.makedirs(album)
@@ -307,6 +309,27 @@ def main():
                   == [("Artist/Album/01 Track.wav", False, True)]
                   and sorted(os.listdir(drive)) == before,
                   "exit %s %s; %s" % (r0, r5, (c0 + c5).strip()[-80:]))
+
+            # the commands the owner types at the first dry run, in order
+            r6, c6 = cd("quality", "--volume", "old-laptop")
+            r7, c7 = cd("build")
+            r8, c8 = cd("duplicates")
+            man = {}
+            if os.path.exists(os.path.join(proj, "output", "library.json")):
+                with open(os.path.join(proj, "output", "library.json"),
+                          encoding="utf-8") as fh:
+                    man = json.load(fh)
+            src = (man.get("identity") or {}).get("sources", {}).get(
+                "vol-test-D", {})
+            check("cli: quality, build with identity, duplicates on drives",
+                  r6 == r7 == r8 == 0
+                  and os.path.exists(os.path.join(vdir, "quality.jsonl"))
+                  and src.get("hashes") is True and src.get("quality") is True
+                  and "no library folder" not in c8
+                  and ("duplicates.html" in c8 or "nothing to resolve" in c8)
+                  and sorted(os.listdir(drive)) == before,
+                  "exit %s %s %s; %s" % (r6, r7, r8,
+                                         (c6 + c7 + c8).strip()[-100:]))
     finally:
         os.environ.pop(V.MAP_ENV, None)
         if saved_map is not None:

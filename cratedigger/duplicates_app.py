@@ -9,9 +9,21 @@ beginning and offered no way to act on them, which made the number decorative.
 This shows each cluster side by side -- path, quality, size -- with one copy
 preselected to keep.
 
-**It never deletes anything.** The output is a script you read and run
-yourself. That is not timidity: the failure mode of an automatic deleter is
-unrecoverable, and the reclaimable bytes are not worth it.
+**It never deletes anything.** For one library folder the output is a script
+you read and run yourself. That is not timidity: the failure mode of an
+automatic deleter is unrecoverable, and the reclaimable bytes are not worth
+it.
+
+For a manifest merged from several drives, with the identity section that
+checksums make (identity.py), the page shows each cluster's rung, how sure it
+is, the quality flags with their measurements, and why one copy is the
+keeper. It offers no script: your choices download as
+duplicates_decisions.csv, which you save into the output folder for the
+planner. Nothing is preselected below rung 3, or where identity.py found a
+reason not to. The file says which copy is kept ("keep") and which are not
+("other"), never which tracks are duplicates: the planner asks
+identity.duplicates_for() for that, so a bonus track only the other copy has
+is never dropped.
 
 Preselection favours quality tier first and size second, because a Redbook
 rip and a lossy copy of the same recording are not equivalent, and between
@@ -76,6 +88,170 @@ def compact(manifest, root):
     clusters.sort(key=lambda c: -c["reclaimable"])
     return {"root": os.path.abspath(root).replace("\\", "/"),
             "clusters": clusters}
+
+
+CONFIDENCE = {1: "certain: same bytes", 2: "certain: same audio",
+              3: "high: same recording, review", 4: "review: same lengths",
+              5: "review: same title"}
+
+
+def compact_identity(manifest, outdir):
+    ident = manifest["identity"]
+    rels = {r["release_id"]: r for r in manifest.get("releases", [])}
+    clusters = []
+    for c in ident.get("release_clusters", []) + ident.get(
+            "review_clusters", []):
+        order = c.get("ranking") or c["releases"]
+        flagged = c.get("flags") or {}
+        damaged = set(c.get("damaged") or [])
+        copies = []
+        for rid in order:
+            r = rels.get(rid)
+            if not r:
+                continue
+            tids = [t["track_id"] for t in r["tracks"]]
+            flags = sorted({f for t in tids
+                            for f in (flagged.get(t) or {}).get("flags", [])})
+            measured = [dict((flagged.get(t) or {}).get("measured", {}),
+                             track=t) for t in tids if t in flagged]
+            copies.append({
+                "release_id": rid, "volume_id": r["volume_id"],
+                "path": r["path"], "quality": r.get("quality_tier"),
+                "tracks": r.get("track_count"), "size": r.get("size_bytes"),
+                "flags": flags, "measured": measured,
+                "damaged": any(t in damaged for t in tids)})
+        if len(copies) < 2:
+            continue
+        rung = c["rung"]
+        pre = bool(c.get("preselect"))
+        clusters.append({
+            "id": c["id"], "rung": rung, "confidence": CONFIDENCE[rung],
+            "relations": sorted({p.get("relation") for p in c.get("pairs", [])
+                                 if p.get("relation")}),
+            "keeper_reason": c.get("keeper_reason") or "",
+            "preselect_reason": c.get("preselect_reason") or (
+                "review only: nothing preselected"),
+            "keep": 0 if pre else -1,
+            "duplicates": len(c.get("duplicates") or []),
+            "unique": len(c.get("unique") or []),
+            "copies": copies})
+    clusters.sort(key=lambda c: (c["rung"], -sum(x["size"] or 0
+                                                 for x in c["copies"])))
+    return {"outdir": os.path.abspath(outdir).replace("\\", "/"),
+            "calibrated": bool(ident.get("quality_calibrated")),
+            "clusters": clusters}
+
+
+BODY_IDENTITY = r"""
+<div class="wrap">
+  <header>
+    <h1>Duplicate clusters</h1>
+    <p class="sub" id="sub"></p>
+    <p class="sub">This page changes nothing. Download your choices and save
+    the file as <code>duplicates_decisions.csv</code> in
+    <code id="outdir"></code>, where the planner reads it.</p>
+  </header>
+  <div class="bar">
+    <label><input type="checkbox" id="onlyCertain"> only rungs 1 to 3</label>
+    <span class="spacer"></span>
+    <button id="csv">Download duplicates_decisions.csv</button>
+  </div>
+  <div id="list"></div>
+</div>
+<style>
+.wrap{max-width:1100px;margin:0 auto;padding:24px 20px 80px}
+header h1{margin:0 0 4px;font-size:22px}
+.sub{color:var(--muted);margin:0 0 10px}
+.bar{display:flex;gap:14px;align-items:center;position:sticky;top:0;
+     background:var(--bg);padding:10px 0;border-bottom:1px solid var(--line);
+     z-index:5;flex-wrap:wrap}
+.bar .spacer{flex:1}
+button{font:inherit;background:var(--panel);color:var(--ink);
+     border:1px solid var(--line);border-radius:6px;padding:5px 10px;
+     cursor:pointer}
+button:hover{border-color:var(--accent)}
+.cluster{border:1px solid var(--line);border-radius:8px;margin:14px 0;
+     background:var(--panel);overflow:hidden}
+.ch{padding:10px 14px;border-bottom:1px solid var(--line)}
+.ch .why{color:var(--muted);font-size:13px;margin-top:4px}
+.tag{font-size:11px;text-transform:uppercase;letter-spacing:.04em;
+     border:1px solid var(--line);border-radius:99px;padding:1px 8px;
+     color:var(--muted);margin-right:6px}
+.tag.sure{color:var(--accent);border-color:var(--accent)}
+.copy{display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;
+     align-items:center;padding:8px 14px;border-top:1px solid var(--line)}
+.copy.keep{background:var(--accent-soft)}
+.copy .p{font-family:var(--mono);font-size:12.5px;word-break:break-all}
+.copy .q{color:var(--muted);font-size:12.5px;white-space:nowrap}
+.flag{font-size:12px;color:var(--accent)}
+.opts{padding:8px 14px;border-top:1px solid var(--line);font-size:13px}
+</style>
+<script>
+const DATA = __PAYLOAD__;
+const C = DATA.clusters;
+document.title = 'Duplicate clusters — cratedigger';
+document.getElementById('outdir').textContent = DATA.outdir;
+function esc(s){return String(s == null ? '' : s).replace(/[&<>"]/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function draw(){
+  const only = document.getElementById('onlyCertain').checked;
+  const vis = C.filter(c => !only || c.rung <= 3);
+  document.getElementById('sub').textContent =
+    `${C.length} clusters, ${C.filter(c => c.keep >= 0).length} preselected`
+    + (DATA.calibrated ? '' : ' · quality flags are provisional');
+  document.getElementById('list').innerHTML = vis.map(c => `
+    <div class="cluster" data-id="${esc(c.id)}">
+      <div class="ch">
+        <span class="tag ${c.rung <= 2 ? 'sure' : ''}">rung ${c.rung}</span>
+        <span class="tag">${esc(c.confidence)}</span>
+        ${c.relations.map(r => `<span class="tag">${esc(r)}</span>`).join('')}
+        <div class="why">keeper: ${esc(c.keeper_reason)} · ${esc(c.preselect_reason)}
+          · ${c.rung <= 3 ? `${c.duplicates} duplicate tracks, ${c.unique} only in other copies`
+             : 'a choice here is a preference only: below rung 3 no track is a duplicate'}</div>
+      </div>
+      ${c.copies.map((cp, i) => `
+        <label class="copy ${c.keep === i ? 'keep' : ''}">
+          <input type="radio" name="k-${esc(c.id)}" value="${i}"
+                 ${c.keep === i ? 'checked' : ''}>
+          <span class="p">${esc(cp.volume_id)}:${esc(cp.path)}
+            ${cp.damaged ? '<span class="flag">damaged</span>' : ''}
+            ${cp.flags.map(f => `<span class="flag" title="${esc(JSON.stringify(cp.measured))}">${esc(f)}</span>`).join(' ')}</span>
+          <span class="q">${esc(cp.quality)}</span>
+          <span class="q">${cp.tracks} tracks</span>
+        </label>`).join('')}
+      <div class="opts"><label><input type="radio" name="k-${esc(c.id)}"
+        value="all" ${c.keep < 0 ? 'checked' : ''}> keep every copy
+        (undecided)</label></div>
+    </div>`).join('');
+}
+document.addEventListener('change', e => {
+  const m = /^k-(.+)$/.exec(e.target.name || '');
+  if (!m) return;
+  const c = C.find(x => x.id === m[1]);
+  c.keep = e.target.value === 'all' ? -1 : +e.target.value;
+  c.byYou = true;
+  draw();
+});
+document.getElementById('onlyCertain').onchange = draw;
+function cell(v){ v = String(v == null ? '' : v);
+  return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+document.getElementById('csv').onclick = () => {
+  const rows = [['cluster','rung','release_id','volume_id','path','choice',
+                 'decided_by','keeper_reason']];
+  for (const c of C) c.copies.forEach((cp, i) => rows.push([
+    c.id, c.rung, cp.release_id, cp.volume_id, cp.path,
+    c.keep < 0 ? 'undecided' : (i === c.keep ? 'keep' : 'other'),
+    c.keep < 0 ? '' : (c.byYou ? 'you' : 'preselected'), c.keeper_reason]));
+  const blob = new Blob(['\ufeff' + rows.map(r => r.map(cell).join(','))
+    .join('\r\n') + '\r\n'], {type: 'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'duplicates_decisions.csv';
+  a.click();
+};
+draw();
+</script>
+"""
 
 
 BODY = r"""
@@ -287,15 +463,39 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", default="output/library.json")
     ap.add_argument("--out", default="output/duplicates.html")
-    ap.add_argument("--root", required=True,
-                    help="library root the manifest paths are relative to")
+    ap.add_argument("--root", default=None,
+                    help="library root the manifest paths are relative to "
+                         "(for one library folder; its page offers a script)")
     args = ap.parse_args()
 
     with open(args.manifest, encoding="utf-8") as fh:
         manifest = json.load(fh)
+    out_dir = os.path.dirname(os.path.abspath(args.out))
+    if manifest.get("identity"):
+        data = compact_identity(manifest, out_dir)
+        if not data["clusters"]:
+            print("no duplicate clusters in %s -- nothing to resolve"
+                  % args.manifest)
+            return 0
+        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        os.makedirs(out_dir, exist_ok=True)
+        with open(args.out, "w", encoding="utf-8") as fh:
+            fh.write(TEMPLATE_HEAD + BODY_IDENTITY.replace("__PAYLOAD__",
+                                                           payload))
+        pre = sum(1 for c in data["clusters"] if c["keep"] >= 0)
+        print("wrote %s  (%.0f KB)" % (args.out,
+                                       os.path.getsize(args.out) / 1024))
+        print("  %d clusters, %d with a keeper preselected"
+              % (len(data["clusters"]), pre))
+        print("  it changes nothing; save its download as "
+              "duplicates_decisions.csv in %s" % out_dir)
+        return 0
+
     # Its script joins manifest paths to --root: wrong paths, on source
     # drives, for a manifest merged from several volumes.
     volumes.refuse_multi_volume(manifest, "duplicates")
+    if not args.root:
+        sys.exit("--root is needed: the page's script joins paths to it")
 
     data = compact(manifest, args.root)
     if not data["clusters"]:

@@ -77,7 +77,8 @@ def encoders():
 
 def ff(*args):
     """Run ffmpeg quietly; raise on failure so a broken fixture is loud."""
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"] + list(args)
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+           "-y"] + list(args)
     subprocess.run(cmd, check=True)
 
 

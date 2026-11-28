@@ -2,8 +2,9 @@
 
 Several old drives in, one catalogue out. This page grows with each
 milestone of the consolidation work; today it covers the read-only first
-half: registering drives, listing everything on them, scanning and merging
-their music, and checksumming it. Nothing here writes to any drive.
+half: registering drives, listing everything on them, scanning and
+checksumming their music, measuring its quality, and merging it into one
+catalogue with its duplicates found. Nothing here writes to any drive.
 
 ## Before you plug a drive in
 
@@ -121,7 +122,31 @@ before a drive can be retired. It does not look inside OS folders such as
 Reading a file can update its access time on the drive. To leave even that
 untouched, mount the drive read-only.
 
-## 5. Merge
+## 5. Measure its quality
+
+```bash
+cratedigger quality --volume old-laptop
+```
+
+Checks whether each lossless file is what it claims. It decodes each file
+whole if it lasts a minute or less, otherwise three 20-second windows, and
+compares the energy in narrow frequency bands. It never measures a file
+that hashing found damaged.
+
+- `suspect_lossy_origin`: a FLAC with an encoder's lowpass, made from an
+  MP3 or AAC.
+- `suspect_upsampled`: a 96 kHz file with nothing above 22 kHz.
+- `suspect_padded`: a 24-bit file whose low 8 bits are never used.
+
+Each flag needs a low level and a sharp drop at the cutoff, in every
+window. Music that is just dark falls off gradually and isn't flagged.
+The thresholds come from synthetic test signals and are **provisional**
+until they are calibrated on real recordings. Every measured value is
+stored with the flag, so a threshold can be changed (`quality_thresholds`
+in `cratedigger.json`) without measuring again. A flag only lowers a copy's
+rank where another copy exists. It never removes a file.
+
+## 6. Merge and find duplicates
 
 ```bash
 cratedigger build
@@ -132,6 +157,61 @@ there is one) into one `library.json`. A release is keyed on its drive as
 well as its folder, so the same folder name on two drives stays two
 releases until duplicate matching says otherwise.
 
-Views, the browser, the duplicates page and tag plans still work on one
-library folder only, and refuse a merged manifest rather than resolve its
-paths against the wrong drive.
+When the drives have checksums, the merge also decides which files are the
+same music, strongest evidence first:
+
+| Rung | Test | Confidence |
+|---|---|---|
+| 1 | same bytes (SHA-256) | certain |
+| 2 | same decoded audio | certain |
+| 3 | same recording in another format (Chromaprint, once available) | high, reviewed |
+| 4 | same number of tracks, each within 5 s | review only |
+| 5 | same album title | review only |
+
+Releases are compared as sets of recordings: same, superset, subset or
+overlap. Each cluster gets a keeper, chosen in this order:
+
+1. not damaged, then not flagged by the quality pass;
+2. lossless before lossy;
+3. higher measured resolution;
+4. more of the tracks;
+5. a rip log or cue sheet;
+6. fuller tags;
+7. drive preference: `identity.prefer_volumes` in `cratedigger.json`, or
+   registration order;
+8. path.
+
+The reason is recorded. Another copy's track counts as a duplicate only if
+the keeper holds the same recording. A bonus track that only the other
+copy has stays a copy to keep.
+
+Tags and folder hints from every copy are merged into the keeper's entry,
+each with its source. A copy filed in a Jazz folder on one drive tells you
+about the copy on another. Values that disagree are listed in
+`identity_conflicts.csv`, a decision sheet; nothing is resolved
+automatically.
+
+```bash
+cratedigger duplicates
+```
+
+On a merged catalogue the duplicates page shows each cluster's rung, the
+quality flags with their measurements, and the keeper's reason. A keeper
+is preselected only at rungs 1 and 2, or at rung 3 when the keeper holds
+every recording. Nothing is preselected when:
+
+- the best copy is damaged, or the choice came down to another copy being
+  damaged;
+- the choice came down to a quality flag;
+- copies each hold tracks the others lack.
+
+The page changes nothing. Its download, `duplicates_decisions.csv`, goes in
+the output folder for the planner. It records which copy of each cluster you
+keep (`keep`, `other` or `undecided`), not which tracks are duplicates. The
+planner works those out per track for the keeper you chose, so a track only
+another copy has is never dropped. Below rung 3, choosing a keeper records a
+preference only: no track becomes a duplicate.
+
+Views, the browser and tag plans still work on one library folder only, and
+refuse a merged manifest rather than resolve its paths against the wrong
+drive.

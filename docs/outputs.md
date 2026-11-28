@@ -28,7 +28,8 @@ spreadsheet or a playlist instead.
 |---|---|
 | `coltrane.json` | the authoritative record: sessions, tunes, releases, tracks, with every facet and its provenance |
 | `raw_probe.jsonl` | one line per file, straight from `ffprobe`. **The expensive artifact** — keep it and every rebuild is seconds |
-| `library.json` | general mode's manifest, schema `faceted-music-library/2.0`: releases, tracks and works, plus `volumes` (one entry per drive merged) and `files` (each drive's census summary). Releases and tracks carry a `volume_id`; a single library folder is the volume `legacy`, whose IDs are unchanged from 1.0 |
+| `library.json` | general mode's manifest, schema `faceted-music-library/2.0`: releases, tracks and works, plus `volumes` (one entry per drive merged) and `files` (each drive's census summary). Releases and tracks carry a `volume_id`; a single library folder is the volume `legacy`, whose IDs are unchanged from 1.0. When the drives have checksums it also has `identity`: recordings held by more than one file, release clusters with their keeper, its reason and each duplicate track, and review clusters (rungs 4 and 5); see [consolidate.md](consolidate.md) |
+| `identity_conflicts.csv` | a decision sheet: where copies of one release disagree (title, genre, year, folder hints), each value with the copies that hold it. Written only with `identity` |
 
 ### Per drive (consolidation)
 
@@ -42,6 +43,8 @@ Under `output/volumes/<volume_id>/`, one folder per registered drive; see
 | `raw_probe.jsonl` | the drive's probe, paths relative to the drive's root, each record carrying the `volume_id` |
 | `hashes.jsonl` | one row per file, sorted by path: `sha256`, and for audio `audio_md5`, `audio_md5_exact`, `ffmpeg`, `decoded_samples`, `flac_check`, `damaged` with its reasons, and decode errors. Field detail is at the top of `cratedigger/hashes.py` |
 | `hashes.jsonl.index.json` | when the checksum run finished, the ffmpeg version, and counts |
+| `quality.jsonl` | one row per lossless file: each window's band levels and effective bit depth, the flags and the values behind them. Field detail is at the top of `cratedigger/quality.py` |
+| `fingerprints.jsonl` | raw Chromaprint fingerprints for rung 3 of the duplicate ladder; format at the top of `cratedigger/identity.py`. Not written yet |
 
 Field-by-field detail is in [coltrane.md](coltrane.md) and
 [toolkit.md](toolkit.md).

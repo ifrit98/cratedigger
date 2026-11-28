@@ -35,7 +35,7 @@ sys.path.insert(0, HERE)
 from fixtures import messy  # noqa: E402
 
 # Milestones whose checks must pass. Add one when it lands.
-ENABLED = ("M0", "M1", "M2")
+ENABLED = ("M0", "M1", "M2", "M3")
 
 CASE_COUNT = 18      # recomputed in main() from the enabled checks
 
@@ -43,6 +43,8 @@ SCAN = os.path.join(PKG, "scan.py")
 BUILD = os.path.join(PKG, "build.py")
 CENSUS = os.path.join(PKG, "census.py")
 HASHES = os.path.join(PKG, "hashes.py")
+QUALITY = os.path.join(PKG, "quality.py")
+BUILD_PY = os.path.join(PKG, "build.py")
 
 
 # ------------------------------------------------------------ measurements
@@ -799,6 +801,38 @@ def main():
                 body[o:o + 64] = bytes(rnd.randrange(256) for _ in range(64))
             with open(os.path.join(cdrive, "garbled.aac"), "wb") as fh:
                 fh.write(bytes(body))
+            q = os.path.join(cdrive, "quality")
+            os.makedirs(q)
+
+            def brown(out, rate, amp=0.5, extra=()):
+                messy.ff("-f", "lavfi", "-i", "anoisesrc=d=2:c=brown:r=%d:"
+                         "a=%s:seed=31" % (rate, amp), "-ac", "2",
+                         *(list(extra) + [out]))
+            brown(os.path.join(q, "brown 16-44.flac"), 44100,
+                  extra=["-sample_fmt", "s16"])
+            brown(os.path.join(q, "brown 24-96.flac"), 96000,
+                  extra=["-sample_fmt", "s32"])
+            # about -50 dBFS: quiet, but every one of its 24 bits in use
+            brown(os.path.join(q, "quiet 24-96.flac"), 96000, amp=0.003,
+                  extra=["-sample_fmt", "s32"])
+            # dark but genuine: far less treble than brown noise, falling
+            # gently -- a level test alone would call these lossy/upsampled
+            brown(os.path.join(q, "dark 16-44.flac"), 44100,
+                  extra=["-af", "lowpass=f=1500:p=1", "-sample_fmt", "s16"])
+            brown(os.path.join(q, "dark 24-96.flac"), 96000,
+                  extra=["-af", "lowpass=f=1500:p=1", "-sample_fmt", "s32"])
+            lossy = ["-c:a", "libmp3lame"] if "libmp3lame" in \
+                messy.encoders() else ["-c:a", "aac"]
+            low = os.path.join(tmp, "_brown128" + (
+                ".mp3" if lossy[1] == "libmp3lame" else ".m4a"))
+            messy.ff("-i", os.path.join(q, "brown 16-44.flac"),
+                     *(lossy + ["-b:a", "128k", low]))
+            messy.ff("-i", low, "-c:a", "flac", "-sample_fmt", "s16",
+                     os.path.join(q, "fake from 128k.flac"))
+            os.remove(low)
+            messy.ff("-i", os.path.join(q, "brown 16-44.flac"), "-af",
+                     "aresample=96000", "-c:a", "flac", "-sample_fmt", "s32",
+                     os.path.join(q, "upsampled from 44.flac"))
             hi = os.path.join(cdrive, "hires")
             messy.noise(os.path.join(hi, "a.wav"), seed=200, rate=96000,
                         extra=["-c:a", "pcm_s24le"])
@@ -1034,15 +1068,594 @@ def main():
         record("M2", "FLAC checks decline what they cannot verify",
                m2_declines)
 
-        for label in ("case 2: renamed copy is a rung 1 duplicate",
-                      "case 3: retagged copy is a rung 2 duplicate",
-                      "case 4: lossy copy is a rung 3 duplicate",
-                      "case 10: deluxe copy is a superset"):
-            record("M3", label, lambda: needs("identity.py", "M3"))
-        for label in ("case 5: fake FLAC flagged suspect_lossy_origin",
-                      "case 6a: padded file flagged suspect_padded",
-                      "case 6b: upsampled file flagged suspect_upsampled"):
-            record("M3", label, lambda: needs("quality.py", "M3"))
+        # ================================ M3: quality truth (quality.py)
+        measured = {}
+
+        def quality_of(letter, extra=()):
+            if letter in measured and not extra:
+                return measured[letter]
+            if letter == "C":
+                make_drive_c()
+            _, _, hpath, _ = hash_drive(letter) if letter == "C" \
+                else hashes_of(letter)
+            out = os.path.join(work, "quality_%s.jsonl" % letter)
+            rc, text = run_py(QUALITY, ["--root", drive[letter],
+                                        "--volume", vid[letter],
+                                        "--probe", scan_drive(letter)[2],
+                                        "--hashes", hpath, "--out", out]
+                              + list(extra))
+            res = (rc, {r["path"]: r for r in jsonl(out)}, out, text)
+            if not extra:
+                measured[letter] = res
+            return res
+
+        def flagged(letter, rel):
+            return quality_of(letter)[1].get(rel, {}).get("flags")
+
+        def m3_case(case, flag):
+            def check():
+                rels = [r[1] for r in cases[case]["files"]]
+                letter = cases[case]["files"][0][0]
+                got = {r: flagged(letter, r) for r in rels}
+                return all(v == [flag] for v in got.values()), str(got)
+            return check
+        record("M3", "case 5: fake FLAC flagged suspect_lossy_origin",
+               m3_case("5", "suspect_lossy_origin"))
+        record("M3", "case 6a: padded file flagged suspect_padded",
+               m3_case("6a", "suspect_padded"))
+        record("M3", "case 6b: upsampled file flagged suspect_upsampled",
+               m3_case("6b", "suspect_upsampled"))
+
+        def m3_no_false_flags():
+            # synthetic white noise is flat to Nyquist; brown noise falls 6 dB
+            # an octave, as much real music does, and is the harder case
+            suspect = {r[1] for c in ("5", "6a", "6b")
+                       for r in cases[c]["files"]}
+            wrong, n = [], 0
+            for letter in "ABC":
+                rc, rows, _, text = quality_of(letter)
+                if rc:
+                    return False, text[-120:]
+                for path, r in rows.items():
+                    if r.get("skipped"):
+                        continue
+                    n += 1
+                    want = []
+                    if path in suspect:
+                        continue
+                    if letter == "C" and path.startswith("quality/fake"):
+                        want = ["suspect_lossy_origin"]
+                    if letter == "C" and path.startswith("quality/up"):
+                        want = ["suspect_upsampled"]
+                    if r.get("error") or r.get("flags") != want:
+                        wrong.append("%s:%s %s" % (letter, path,
+                                                   r.get("flags")))
+            return n > 25 and not wrong, "%d measured; wrong: %s" % (
+                n, wrong[:4])
+        record("M3", "genuine files unflagged, brown-noise fakes flagged",
+               m3_no_false_flags)
+
+        def m3_damaged_skipped():
+            a = quality_of("A")[1].get(cases["11"]["files"][0][1], {})
+            c = quality_of("C")[1].get("flipped.flac", {})
+            return (a.get("skipped") == "damaged" and "windows" not in a
+                    and c.get("skipped") == "damaged",
+                    "%s / %s" % (a.get("skipped"), c.get("skipped")))
+        record("M3", "damaged files are listed, never measured",
+               m3_damaged_skipped)
+
+        def m3_rederive():
+            sys.path.insert(0, PKG)
+            import quality as Q
+            rc, rows, _, _ = quality_of("B")
+            fake = rows[cases["5"]["files"][0][1]]
+            strict, _ = Q.flags_for(fake, {"lossy_cliff_db": 200})
+            again, _ = Q.flags_for(fake)
+            rc2, _, _, text = quality_of("B", ["--workers", "1"])
+            return (strict == [] and again == fake["flags"] and rc2 == 0
+                    and ", 0 to measure" in text,
+                    "strict %s, default %s; %s" % (strict, again,
+                                                   text.splitlines()[0][-40:]))
+        record("M3", "flags re-derive from stored values; reruns reuse",
+               m3_rederive)
+
+        # ============================ M3: the identity ladder (identity.py)
+        idbuilt = {}
+
+        def vol_dir(letter):
+            """The volume's outputs side by side, as cratedigger keeps them."""
+            d = os.path.join(work, "vols", vid[letter])
+            os.makedirs(d, exist_ok=True)
+            shutil.copyfile(scan_drive(letter)[2],
+                            os.path.join(d, "raw_probe.jsonl"))
+            hpath = (hash_drive(letter) if letter == "C"
+                     else hashes_of(letter))[2]
+            shutil.copyfile(hpath, os.path.join(d, "hashes.jsonl"))
+            shutil.copyfile(quality_of(letter)[2],
+                            os.path.join(d, "quality.jsonl"))
+            return os.path.join(d, "raw_probe.jsonl")
+
+        def build_identity(raws, key):
+            if key not in idbuilt:
+                out = os.path.join(work, "idbuild_" + key)
+                args = []
+                for r in raws:
+                    args += ["--raw", r]
+                rc, text = run_py(BUILD, args + ["--out", out])
+                lib = {}
+                if os.path.exists(os.path.join(out, "library.json")):
+                    with open(os.path.join(out, "library.json"),
+                              encoding="utf-8") as fh:
+                        lib = json.load(fh)
+                idbuilt[key] = (rc, lib, text, out)
+            return idbuilt[key]
+
+        def ident_ab():
+            return build_identity([vol_dir("A"), vol_dir("B")], "AB")
+
+        def release_of(lib, ref):
+            letter, rel = ref
+            folder = os.path.dirname(rel).replace("\\", "/")
+            for r in lib.get("releases", []):
+                if r["volume_id"] == vid[letter] and r["path"] == folder:
+                    return r
+            return None
+
+        def cluster_with(lib, release_id):
+            for c in lib.get("identity", {}).get("release_clusters", []):
+                if release_id in c["releases"]:
+                    return c
+            return None
+
+        def pair_rung(lib, case_a, case_b):
+            ra = release_of(lib, cases[case_a]["files"][0])
+            rb = release_of(lib, cases[case_b]["files"][0])
+            c = cluster_with(lib, ra["release_id"]) if ra else None
+            if not c or not rb:
+                return None, None, c
+            want = {ra["release_id"], rb["release_id"]}
+            for p in c["pairs"]:
+                if {p["a"], p["b"]} == want:
+                    return p["rung"], p["relation"], c
+            return None, None, c
+
+        def m3_rung(case, rung):
+            def check():
+                rc, lib, text, _ = ident_ab()
+                got, rel, c = pair_rung(lib, "1", case)
+                return (rc == 0 and got == rung and rel == "same"
+                        and c["preselect"] is True,
+                        "rung %s, %s, preselect %s %s" % (
+                            got, rel, c and c["preselect"],
+                            text[-100:] if rc else ""))
+            return check
+        record("M3", "case 2: renamed copy is a rung 1 duplicate",
+               m3_rung("2", 1))
+        record("M3", "case 3: retagged copy is a rung 2 duplicate",
+               m3_rung("3", 2))
+
+        def m3_case4():
+            raise Skip("rung 3 on real audio waits for fpcalc and "
+                       "fingerprint.py --volume; synthetic fingerprints "
+                       "are checked below")
+        record("M3", "case 4: lossy copy is a rung 3 duplicate", m3_case4)
+
+        def m3_without_fingerprints():
+            # without fpcalc the lossy and fake copies of Album One can only
+            # be told apart by length: a review cluster, nothing preselected
+            rc, lib, _, _ = ident_ab()
+            want = {release_of(lib, cases[c]["files"][0])["release_id"]
+                    for c in ("1", "4", "5")}
+            rev = [c for c in lib["identity"]["review_clusters"]
+                   if c["rung"] == 4 and want <= set(c["releases"])]
+            joined = [c for c in lib["identity"]["release_clusters"]
+                      if set(c["releases"]) & (want - {next(iter(
+                          [release_of(lib, cases["1"]["files"][0])
+                           ["release_id"]]))})]
+            return (len(rev) == 1 and rev[0]["preselect"] is False
+                    and not joined, "%d rung 4 clusters; %d joined" % (
+                        len(rev), len(joined)))
+        record("M3", "cases 4, 5 without fingerprints: rung 4, for review",
+               m3_without_fingerprints)
+
+        def m3_superset():
+            rc, lib, _, _ = ident_ab()
+            a = release_of(lib, cases["10"]["files"][0])
+            b = release_of(lib, cases["10"]["files"][-1])
+            c = cluster_with(lib, a["release_id"])
+            bonus = [t["track_id"] for t in b["tracks"]
+                     if t["filename"] == "03 Bonus.flac"]
+            dup = {d["track"]: d["of"] for d in (c or {}).get("duplicates",
+                                                             [])}
+            b_ids = {t["track_id"] for t in b["tracks"]}
+            ok = (c and c["keeper"] == b["release_id"]
+                  and c["keeper_reason"].startswith("it holds more")
+                  and c["preselect"] is True
+                  and set(dup) == {t["track_id"] for t in a["tracks"]}
+                  and set(dup.values()) <= b_ids
+                  and bonus and bonus[0] not in dup
+                  and c["pairs"][0]["relation"] in ("subset", "superset"))
+            return ok, "keeper %s (%s); %d duplicates" % (
+                c and c["keeper"] == b["release_id"],
+                c and c["keeper_reason"], len(dup))
+        record("M3", "case 10: deluxe copy is a superset", m3_superset)
+
+        def m3_never_merged():
+            rc, lib, _, _ = ident_ab()
+            # a release's cases are those of its tracks (case 13 leaves junk
+            # files in Album One's folder; they are not tracks)
+            at = {}
+            for case, info in cases.items():
+                for letter, rel in info["files"]:
+                    at[(vid[letter], rel.replace("\\", "/"))] = case
+            case_of = {}
+            for r in lib["releases"]:
+                for t in r["tracks"]:
+                    if (t["volume_id"], t["path"]) in at:
+                        case_of.setdefault(r["release_id"], set()).add(
+                            at[(t["volume_id"], t["path"])])
+            families = ({"1", "2", "3", "4", "5"}, {"10"}, {"14"})
+            bad = []
+            for c in lib["identity"]["release_clusters"]:
+                got = set().union(*(case_of.get(r, {"?"})
+                                    for r in c["releases"]))
+                if not any(got <= f for f in families):
+                    bad.append(sorted(got))
+                keeper = {t["track_id"] for r in lib["releases"]
+                          if r["release_id"] == c["keeper"]
+                          for t in r["tracks"]}
+                if any(d["of"] not in keeper for d in c["duplicates"]):
+                    bad.append("duplicate of a non-keeper in %s" % c["id"])
+            return not bad and len(lib["identity"]["release_clusters"]) >= 2,\
+                "bad: %s" % bad[:3]
+        record("M3", "no two distinct albums merged; duplicates point at "
+               "keepers", m3_never_merged)
+
+        def m3_evidence():
+            rc, lib, _, out = ident_ab()
+            a = release_of(lib, cases["1"]["files"][0])
+            c = cluster_with(lib, a["release_id"])
+            keeper = [r for r in lib["releases"]
+                      if r["release_id"] == c["keeper"]][0]
+            hint = keeper.get("evidence", {}).get("folder_genre", [])
+            jazz = [h for h in hint if h["value"] == "Jazz"
+                    and any(":Jazz/" in s for s in h["sources"])]
+            titles = [x for x in c["conflicts"] if x["field"] == "title"
+                      and x["scope"] == "recording"]
+            with open(os.path.join(out, "identity_conflicts.csv"),
+                      encoding="utf-8-sig") as fh:
+                sheet = fh.read()
+            return (jazz and len(titles) == 3 and "(Remaster)" in sheet,
+                    "jazz hint %s, %d title conflicts" % (bool(jazz),
+                                                          len(titles)))
+        record("M3", "evidence merged with sources; conflicts to a sheet",
+               m3_evidence)
+
+        def m3_legacy_untouched():
+            rc, lib, _ = build(["A"])
+            return rc == 0 and "identity" not in lib and not any(
+                "identity" in r for r in lib.get("releases", [])), \
+                "identity section present without checksums"
+        record("M3", "no checksums: no identity section, manifest as before",
+               m3_legacy_untouched)
+
+        def m3_page():
+            rc, lib, _, out = ident_ab()
+            page = os.path.join(out, "duplicates.html")
+            rc1, t1 = run_py(os.path.join(PKG, "duplicates_app.py"),
+                             ["--manifest", os.path.join(out, "library.json"),
+                              "--out", page])
+            with open(page, encoding="utf-8") as fh:
+                html = fh.read()
+            data = json.loads(html.split("const DATA = ", 1)[1]
+                              .split(";\n", 1)[0])
+            pre = {c["id"]: c["preselect"] for c in
+                   lib["identity"]["release_clusters"]}
+            wrong = [c["id"] for c in data["clusters"]
+                     if (c["keep"] >= 0) != pre.get(c["id"], False)]
+            # one library folder: the page and its script as they were
+            legacy = os.path.join(work, "legacy_library.json")
+            with open(legacy, "w", encoding="utf-8") as fh:
+                json.dump({"releases": [{"release_id": "r1", "volume_id":
+                                         "legacy", "path": "a", "tracks": []}],
+                           "duplicate_candidates": [{
+                               "kind": "identical_content",
+                               "confidence": "high", "key": "Album",
+                               "paths": ["a", "b"], "volume_ids":
+                               ["legacy", "legacy"],
+                               "quality": ["Redbook", "Redbook"],
+                               "sizes": [10, 10],
+                               "reclaimable_bytes": 10}]}, fh)
+            page0 = os.path.join(work, "legacy_dups.html")
+            rc2, t2 = run_py(os.path.join(PKG, "duplicates_app.py"),
+                             ["--manifest", legacy, "--out", page0,
+                              "--root", drive["A"]])
+            script = os.path.exists(page0) and "Build removal script" in open(
+                page0, encoding="utf-8").read()
+            ok = (rc1 == 0 and not wrong and "Build removal script" not in html
+                  and "duplicates_decisions.csv" in html
+                  # the page names the keeper, never duplicate tracks
+                  and "'keep' : 'other'" in html and "'duplicate'" not in html
+                  and any(c["rung"] >= 4 and c["keep"] < 0
+                          for c in data["clusters"])
+                  and rc2 == 0 and script)
+            return ok, "%d clusters, wrong preselection %s; legacy rc %s" % (
+                len(data["clusters"]), wrong, rc2)
+        record("M3", "duplicates page: rung, reasons, decisions CSV, no "
+               "script", m3_page)
+
+        # a synthetic volume: probe, checksums and fingerprints written
+        # directly, for what the fixture cannot make without fpcalc
+        def synthetic():
+            sys.path.insert(0, PKG)
+            import identity as I
+            sv = "vol-test-S"
+            d = os.path.join(work, "vols", sv)
+            os.makedirs(d, exist_ok=True)
+            rnd = random.Random(7)
+            probe, hashes, fps = [], [], []
+
+            def fp_random():
+                return [rnd.getrandbits(32) for _ in range(300)]
+
+            def flipped(fp, positions):
+                out = list(fp)
+                for pos in positions:
+                    out[pos // 32] ^= 1 << (pos % 32)
+                return out
+
+            def add(path, dur, codec, family, sha, md5, fp=None, **extra):
+                n = len(probe) + 1
+                probe.append({"path": path, "volume_id": sv, "size": 1000 + n,
+                              "mtime": 1, "kind": "audio", "codec": codec,
+                              "duration": "%.2f" % dur, "sample_rate": "44100",
+                              "channels": 2, "bits_per_raw_sample":
+                              "16" if family == "lossless" else None,
+                              "tags": {"TITLE": os.path.basename(path),
+                                       "ALBUM": os.path.dirname(path)}})
+                h = {"path": path, "volume_id": sv, "kind": "audio",
+                     "size": 1000 + n, "mtime": 1, "sha256": sha,
+                     "audio_md5": md5, "family": family, "ffmpeg": "test",
+                     "audio_md5_exact": family == "lossless",
+                     "decoded_samples": int(dur * 44100), "damaged": False}
+                h.update(extra)
+                hashes.append(h)
+                if fp is not None:
+                    fps.append({"path": path, "volume_id": sv,
+                                "size": 1000 + n, "mtime": 1,
+                                "duration": dur, "raw": I.pack(fp)})
+
+            def uid():
+                return "%032x" % rnd.getrandbits(128)
+
+            # 1: lossless two tracks against a lossy copy with a bonus
+            t1, t2 = fp_random(), fp_random()
+            pos = rnd.sample(range(9600), 288)       # 3% of the bits
+            add("Sup/Lossless/01.flac", 200, "flac", "lossless", uid(), uid(),
+                t1)
+            add("Sup/Lossless/02.flac", 230, "flac", "lossless", uid(), uid(),
+                t2)
+            add("Sup/Lossy/01.mp3", 200.05, "mp3", "lossy", uid(), uid(),
+                flipped(t1, pos))
+            add("Sup/Lossy/02.mp3", 230.05, "mp3", "lossy", uid(), uid(),
+                flipped(t2, pos))
+            add("Sup/Lossy/03 bonus.mp3", 260, "mp3", "lossy", uid(), uid(),
+                fp_random())
+            # 2: X ~ Y ~ Z, but X and Z apart: must not chain
+            x = fp_random()
+            s1 = rnd.sample(range(9600), 1152)
+            y = flipped(x, s1[:576])
+            z = flipped(y, s1[576:])
+            add("Chain/X/01.flac", 300, "flac", "lossless", uid(), uid(), x)
+            add("Chain/Y/01.flac", 300.5, "flac", "lossless", uid(), uid(), y)
+            add("Chain/Z/01.flac", 301, "flac", "lossless", uid(), uid(), z)
+            # 3: two unrelated albums ending in the same digital silence
+            samples = 44100 * 5
+            zero = hashlib.md5(bytes(samples * 2 * 4)).hexdigest()
+            for album, base in (("Quiet/A", 400), ("Quiet/B", 420)):
+                add(album + "/01.flac", base, "flac", "lossless", uid(), uid())
+                add(album + "/02.flac", base + 7, "flac", "lossless", uid(),
+                    uid())
+                add(album + "/03 silence.flac", 5, "flac", "lossless", uid(),
+                    zero, decoded_samples=samples)
+            # 4: a damaged FLAC keeps its original's header MD5
+            for n, base in ((1, 500), (2, 530), (3, 560)):
+                same, head = uid(), uid()
+                add("Dmg/Good/0%d.flac" % n, base, "flac", "lossless", uid(),
+                    same, flac_md5=head, flac_check="ok")
+                if n == 1:
+                    # same header MD5, audio never checked against it
+                    add("Unverified/01.flac", base, "flac", "lossless", uid(),
+                        uid(), flac_md5=head,
+                        flac_check="not checked: 20-bit, 2 channels")
+                if n == 2:
+                    add("Dmg/Bad/02.flac", base, "flac", "lossless", uid(),
+                        uid(), flac_md5=head, flac_check="mismatch",
+                        damaged=True)
+                else:
+                    add("Dmg/Bad/0%d.flac" % n, base, "flac", "lossless",
+                        uid(), same, flac_md5=head, flac_check="ok")
+            # 6: a lossless subset wins at rung 1 over a deluxe copy whose
+            # bonus track is lossy -- the bonus must survive any keeper
+            for n, base in ((1, 700), (2, 730)):
+                sha, md5 = uid(), uid()
+                add("Sub/Lossless/0%d.flac" % n, base, "flac", "lossless",
+                    sha, md5)
+                add("Sub/Deluxe/0%d.flac" % n, base, "flac", "lossless", sha,
+                    md5)
+            add("Sub/Deluxe/03 bonus.mp3", 760, "mp3", "lossy", uid(), uid())
+            # 7: a truncated FLAC fingerprints like its original; kept by
+            # hand, it must not make the intact copy a "duplicate"
+            f = fp_random()
+            add("Trunc/Intact/01.flac", 800, "flac", "lossless", uid(), uid(),
+                f, flac_check="ok", flac_md5=uid())
+            add("Trunc/Cut/01.flac", 800, "flac", "lossless", uid(), uid(),
+                flipped(f, rnd.sample(range(9600), 96)), flac_check="mismatch",
+                flac_md5=uid(), damaged=True)
+            # 5: two lossless copies told apart only by a quality flag
+            qual = []
+            for n, base in ((1, 600), (2, 640), (3, 680)):
+                f = fp_random()
+                bits = rnd.sample(range(9600), 192)
+                for copy, levels in (("Flag/Clean", (-20, -25, -26, -27)),
+                                     ("Flag/Lowpassed", (-20, -30, -50, -80))):
+                    path = "%s/0%d.flac" % (copy, n)
+                    add(path, base, "flac", "lossless", uid(), uid(),
+                        f if copy == "Flag/Clean" else flipped(f, bits))
+                    ref, b14, b16, b19 = levels
+                    qual.append({"path": path, "volume_id": sv,
+                                 "sample_rate": 44100, "container_bits": 16,
+                                 "windows": [{"ref": ref, "b14": b14,
+                                              "b16": b16, "b19": b19,
+                                              "all": -15, "bits": 16,
+                                              "silent": False}]})
+            for name, rows in (("raw_probe.jsonl", probe),
+                               ("hashes.jsonl", hashes),
+                               ("fingerprints.jsonl", fps),
+                               ("quality.jsonl", qual)):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    for r in rows:
+                        fh.write(json.dumps(r) + "\n")
+            rc, lib, text, _ = build_identity(
+                [os.path.join(d, "raw_probe.jsonl")], "S")
+            rel = {r["path"]: r for r in lib.get("releases", [])}
+            tid = {t["path"]: t["track_id"] for r in lib.get("releases", [])
+                   for t in r["tracks"]}
+            return rc, lib, rel, tid, text
+
+        syn = {}
+
+        def synth():
+            if not syn:
+                syn["v"] = synthetic()
+            return syn["v"]
+
+        def m3_bonus_kept():
+            rc, lib, rel, tid, text = synth()
+            if rc:
+                return False, text[-200:]
+            c = cluster_with(lib, rel["Sup/Lossless"]["release_id"])
+            dup = {d["track"]: d for d in (c or {}).get("duplicates", [])}
+            ok = (c and c["rung"] == 3
+                  and c["keeper"] == rel["Sup/Lossless"]["release_id"]
+                  and c["decided_by"] == "lossless"
+                  and c["preselect"] is False
+                  and set(dup) == {tid["Sup/Lossy/01.mp3"],
+                                   tid["Sup/Lossy/02.mp3"]}
+                  and c["unique"] == [tid["Sup/Lossy/03 bonus.mp3"]])
+            return ok, "cluster %s: rung %s, %s, preselect %s, unique %s" % (
+                bool(c), c and c["rung"], c and c["decided_by"],
+                c and c["preselect"], c and len(c["unique"]))
+        record("M3", "rung 3: a lossy superset's bonus track is kept",
+               m3_bonus_kept)
+
+        def m3_no_chain():
+            rc, lib, rel, tid, _ = synth()
+            three = {tid["Chain/%s/01.flac" % k] for k in "XYZ"}
+            recs = [set(r["tracks"]) & three
+                    for r in lib["identity"]["recordings"]]
+            sizes = sorted(len(x) for x in recs if x)
+            return sizes == [2], "recordings over X, Y, Z: %s" % sizes
+        record("M3", "rung 3 does not chain X~Y~Z when X and Z differ",
+               m3_no_chain)
+
+        def m3_silence():
+            rc, lib, rel, tid, _ = synth()
+            a, b = rel["Quiet/A"]["release_id"], rel["Quiet/B"]["release_id"]
+            sil = [r for r in lib["identity"]["recordings"]
+                   if tid["Quiet/A/03 silence.flac"] in r["tracks"]]
+            joined = any({a, b} <= set(c["releases"])
+                         for c in lib["identity"]["release_clusters"])
+            return (len(sil) == 1 and sil[0]["silent"] and not joined,
+                    "silent group %s, albums joined %s" % (
+                        bool(sil and sil[0]["silent"]), joined))
+        record("M3", "shared digital silence relates no albums", m3_silence)
+
+        def m3_damaged():
+            rc, lib, rel, tid, _ = synth()
+            c = cluster_with(lib, rel["Dmg/Good"]["release_id"])
+            dup = {d["track"] for d in (c or {}).get("duplicates", [])}
+            bad2 = tid["Dmg/Bad/02.flac"]
+            unver = tid["Unverified/01.flac"]
+            ok = (c and c["keeper"] == rel["Dmg/Good"]["release_id"]
+                  and not any(unver in r["tracks"]
+                              for r in lib["identity"]["recordings"])
+                  and c["preselect"] is False and bad2 not in dup
+                  and bad2 in c["unique"]
+                  and not any(bad2 in r["tracks"]
+                              for r in lib["identity"]["recordings"]))
+            return ok, "keeper good %s, preselect %s, %s" % (
+                c and c["keeper"] == rel["Dmg/Good"]["release_id"],
+                c and c["preselect"], c and c["preselect_reason"])
+        record("M3", "damaged or unverified FLACs never match by header "
+               "MD5; damaged never wins", m3_damaged)
+
+        def m3_flag_decided():
+            rc, lib, rel, tid, _ = synth()
+            c = cluster_with(lib, rel["Flag/Clean"]["release_id"])
+            return (c and c["keeper"] == rel["Flag/Clean"]["release_id"]
+                    and c["decided_by"] == "quality_flag"
+                    and c["preselect"] is False
+                    and "quality flag" in c["preselect_reason"],
+                    "%s / preselect %s" % (c and c["decided_by"],
+                                           c and c["preselect"]))
+        record("M3", "a keeper chosen by a quality flag is not preselected",
+               m3_flag_decided)
+
+        def m3_duplicates_for():
+            sys.path.insert(0, PKG)
+            import identity as I
+            rc, lib, rel, tid, _ = synth()
+            _, ab, _, _ = ident_ab()
+            wrong = []
+            # the planner's answer for identity's own keeper is the stored one
+            for m in (lib, ab):
+                for c in m["identity"]["release_clusters"]:
+                    got = I.duplicates_for(m, c["id"], c["keeper"])
+                    if got != {"duplicates": c["duplicates"],
+                               "unique": c["unique"]}:
+                        wrong.append("differs for %s" % c["id"])
+                # below rung 3 nothing is a duplicate, whoever is kept
+                for c in m["identity"]["review_clusters"]:
+                    for k in c["releases"]:
+                        if I.duplicates_for(m, c["id"], k)["duplicates"]:
+                            wrong.append("review %s keeps %s" % (c["id"], k))
+            sub = cluster_with(lib, rel["Sub/Lossless"]["release_id"])
+            bonus = tid["Sub/Deluxe/03 bonus.mp3"]
+            as_ranked = I.duplicates_for(lib, sub["id"], sub["keeper"])
+            deluxe = I.duplicates_for(lib, sub["id"],
+                                      rel["Sub/Deluxe"]["release_id"])
+            ok = (not wrong and sub["rung"] == 1
+                  and sub["keeper"] == rel["Sub/Lossless"]["release_id"]
+                  and sub["preselect"] is True
+                  and as_ranked["unique"] == [bonus]
+                  and bonus not in {d["track"] for d in
+                                    as_ranked["duplicates"]}
+                  and len(deluxe["duplicates"]) == 2
+                  and deluxe["unique"] == [])
+            return ok, "wrong %s; subset keeper unique %s" % (
+                wrong[:3], len(as_ranked["unique"]))
+        record("M3", "duplicates_for: per track for any keeper, none below "
+               "rung 3", m3_duplicates_for)
+
+        def m3_damaged_keeper():
+            sys.path.insert(0, PKG)
+            import identity as I
+            rc, lib, rel, tid, _ = synth()
+            c = cluster_with(lib, rel["Trunc/Intact"]["release_id"])
+            cut = I.duplicates_for(lib, c["id"],
+                                   rel["Trunc/Cut"]["release_id"])
+            intact = I.duplicates_for(lib, c["id"],
+                                      rel["Trunc/Intact"]["release_id"])
+            ok = (c["rung"] == 3
+                  and c["keeper"] == rel["Trunc/Intact"]["release_id"]
+                  and cut == {"duplicates": [],
+                              "unique": [tid["Trunc/Intact/01.flac"]]}
+                  and [d["track"] for d in intact["duplicates"]]
+                  == [tid["Trunc/Cut/01.flac"]])
+            return ok, "keeping the cut copy: %s" % cut
+        record("M3", "an intact track is never a duplicate of a damaged one",
+               m3_damaged_keeper)
         record("M4", "case 14: hard names renamed in the plan, logged",
                lambda: needs("plan.py", "M4"))
         record("M6", "case 16: a full copy never writes to a source",
