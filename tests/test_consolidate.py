@@ -20,6 +20,7 @@ Needs ffmpeg; skips cleanly without it, like test_scan.py.
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -34,13 +35,14 @@ sys.path.insert(0, HERE)
 from fixtures import messy  # noqa: E402
 
 # Milestones whose checks must pass. Add one when it lands.
-ENABLED = ("M0", "M1")
+ENABLED = ("M0", "M1", "M2")
 
 CASE_COUNT = 18      # recomputed in main() from the enabled checks
 
 SCAN = os.path.join(PKG, "scan.py")
 BUILD = os.path.join(PKG, "build.py")
 CENSUS = os.path.join(PKG, "census.py")
+HASHES = os.path.join(PKG, "hashes.py")
 
 
 # ------------------------------------------------------------ measurements
@@ -700,13 +702,338 @@ def main():
         record("M1", "views, browser, duplicates refuse a merged manifest",
                m1_merged_refused)
 
+        # ======================================== M2: checksums
+        hashed = {}
+
+        def hash_drive(letter, extra=(), out=None, mapping=None, root=None,
+                       env_extra=None):
+            census_drive(letter)
+            if out is None:
+                out = os.path.join(work, "hashes_%s.jsonl" % letter)
+            args = ["--root", root or drive[letter], "--volume", vid[letter],
+                    "--census", os.path.join(work, "census_%s.jsonl" % letter),
+                    "--out", out] + list(extra)
+            if letter in scanned or letter in "AB":
+                args += ["--probe", scan_drive(letter)[2]]
+            saved = {}
+            for k, v in (env_extra or {}).items():
+                saved[k] = os.environ.get(k)
+                os.environ[k] = v
+            try:
+                rc, text = run_py(HASHES, args, mapping)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            return rc, {r["path"]: r for r in jsonl(out)}, out, text
+
+        def hashes_of(letter):
+            if letter not in hashed:
+                hashed[letter] = hash_drive(letter)
+            return hashed[letter]
+
+        def m2_retagged():
+            rc, rows, _, text = hashes_of("A")
+            rcb, rowsb, _, _ = hashes_of("B")
+            pairs = [(rows.get(a[1]), rowsb.get(b[1]))
+                     for a, b in zip(cases["1"]["files"], cases["3"]["files"])]
+            bad = [b["path"] if b else "?" for a, b in pairs
+                   if not a or not b or a["sha256"] == b["sha256"]
+                   or a["audio_md5"] != b["audio_md5"]
+                   or not (a["audio_md5_exact"] and b["audio_md5_exact"])
+                   or a["damaged"] or b["damaged"]]
+            return rc == 0 and rcb == 0 and len(pairs) == 3 and not bad, (
+                "wrong: %s %s" % (bad, text[-120:] if rc else ""))
         record("M2", "case 3: retagged copy shares its audio checksum",
-               lambda: needs("hashes.py", "M2"))
-        # ffmpeg exits 0 and still prints an MD5 for a truncated FLAC; the
-        # damage shows only as decode errors on stderr. hashes.py must
-        # capture them and mark the file damaged.
+               m2_retagged)
+
+        def m2_truncated():
+            # ffmpeg exits 0 and still prints an MD5 for a truncated FLAC;
+            # the damage shows in its errors, its length and its header MD5.
+            rc, rows, _, _ = hashes_of("A")
+            r = rows.get(cases["11"]["files"][0][1], {})
+            dmg = " ".join(r.get("damage", []))
+            return (r.get("damaged") is True and r.get("flac_check")
+                    == "mismatch" and "samples" in dmg
+                    and r.get("decode_errors"), str(r.get("damage")))
         record("M2", "case 11: checksum pass flags the truncated file",
-               lambda: needs("hashes.py", "M2"))
+               m2_truncated)
+
+        # drive C: made here, for files the shared fixture should not hold
+        cdrive = os.path.join(tmp, "driveC")
+        vid["C"] = "vol-test-C"
+        drive["C"] = cdrive
+        base_map[cdrive] = vid["C"]
+
+        def make_drive_c():
+            if os.path.isdir(cdrive):
+                return
+            os.makedirs(os.path.join(cdrive, "hires"))
+            src = files("1")[0]
+            flipped = os.path.join(cdrive, "flipped.flac")
+            shutil.copyfile(src, flipped)
+            messy.corrupt(flipped)
+            with open(src, "rb") as fh:
+                body = fh.read()
+            with open(os.path.join(cdrive, "id3 first.flac"), "wb") as fh:
+                fh.write(b"ID3\x04\x00\x00\x00\x00\x00\x0a" + b"\0" * 10
+                         + body)
+            shutil.copyfile(src, os.path.join(cdrive, "changing.flac"))
+            for ext in (".wv", ".tta"):
+                orig = P(next(r for r in cases["7"]["files"]
+                              if r[1].endswith(ext)))
+                dst = os.path.join(cdrive, "flipped" + ext)
+                shutil.copyfile(orig, dst)
+                messy.corrupt(dst)
+            # lossy audio garbled in five places: ffmpeg complains, but a
+            # lossy decoder's complaints are advisory, never damage
+            aac = P(next(r for r in cases["7"]["files"]
+                         if r[1].endswith(".aac")))
+            with open(aac, "rb") as fh:
+                body = bytearray(fh.read())
+            rnd = random.Random(5)
+            for k in range(5):
+                o = len(body) // 6 * (k + 1)
+                body[o:o + 64] = bytes(rnd.randrange(256) for _ in range(64))
+            with open(os.path.join(cdrive, "garbled.aac"), "wb") as fh:
+                fh.write(bytes(body))
+            hi = os.path.join(cdrive, "hires")
+            messy.noise(os.path.join(hi, "a.wav"), seed=200, rate=96000,
+                        extra=["-c:a", "pcm_s24le"])
+            messy.ff("-i", os.path.join(hi, "a.wav"), "-c:a", "wavpack",
+                     "-bits_per_raw_sample", "24", os.path.join(hi, "a.wv"))
+            messy.ff("-i", os.path.join(hi, "a.wav"), "-c:a", "flac",
+                     os.path.join(hi, "a.flac"))
+
+        def m2_flipped():
+            make_drive_c()
+            rc, rows, _, text = hash_drive("C")
+            hashed["C"] = (rc, rows, None, text)
+            f = rows.get("flipped.flac", {})
+            i = rows.get("id3 first.flac", {})
+            crc = [rows.get("flipped" + e, {}) for e in (".wv", ".tta")]
+            original = hashes_of("A")[1].get(cases["1"]["files"][0][1], {})
+            ok = (rc == 0
+                  # caught twice: by the frame CRCs and the header MD5
+                  and f.get("damaged") is True
+                  and f.get("flac_check") == "mismatch"
+                  and "CRC" in " ".join(f.get("decode_errors") or [])
+                  # without crccheck these decode with no error at all
+                  and all(c.get("damaged") is True and "CRC" in " ".join(
+                      c.get("decode_errors") or []) for c in crc)
+                  # an ID3 tag in front: not verifiable, so not damage
+                  and i.get("damaged") is False
+                  and i.get("flac_check", "").startswith("not checked")
+                  and i.get("audio_md5") == original.get("audio_md5"))
+            return ok, "flipped %s %s; wv/tta %s; id3 %s" % (
+                f.get("flac_check"), f.get("damage"),
+                [c.get("damaged") for c in crc], i.get("flac_check"))
+        record("M2", "a flipped byte is caught by CRCs and the FLAC MD5",
+               m2_flipped)
+
+        def m2_hires_equal():
+            make_drive_c()
+            rc, rows, _, _ = hashed.get("C") or hash_drive("C")
+            got, depth = {}, {}
+            for ext in ("wav", "wv", "flac"):
+                st = audio_stream(os.path.join(cdrive, "hires", "a." + ext))
+                bits = st.get("bits_per_raw_sample") or ""
+                if ext == "wav":
+                    bits = str(st.get("bits_per_sample"))
+                depth[ext] = (bits, st.get("sample_rate"))
+                r = rows.get("hires/a." + ext, {})
+                got[ext] = (r.get("audio_md5"), r.get("audio_md5_exact"))
+            md5s = {v[0] for v in got.values()}
+            return (set(depth.values()) == {("24", "96000")}
+                    and len(md5s) == 1 and None not in md5s
+                    and all(v[1] for v in got.values()),
+                    "depth %s, %d distinct checksums" % (depth, len(md5s)))
+        record("M2", "WAV, WavPack, FLAC of one 24/96 source match",
+               m2_hires_equal)
+
+        def m2_lossy_advisory():
+            make_drive_c()
+            rc, rows, _, _ = hashed.get("C") or hash_drive("C")
+            g = rows.get("garbled.aac", {})
+            return (g.get("family") == "lossy" and g.get("lossy_decode_errors")
+                    and g.get("damaged") is False
+                    and "decode_errors" not in g,
+                    "%s errors, damaged %s" % (
+                        len(g.get("lossy_decode_errors") or []),
+                        g.get("damaged")))
+        record("M2", "lossy decode errors are recorded, never damage",
+               m2_lossy_advisory)
+
+        def m2_changed():
+            # runs after every other drive C check: it changes the drive
+            make_drive_c()
+            if "C" not in hashed:
+                hashed["C"] = hash_drive("C")
+            before = hashed["C"][1].get("changing.flac", {})
+            p = os.path.join(cdrive, "changing.flac")
+            messy.corrupt(p)
+            st = os.stat(p)
+            os.utime(p, (st.st_atime, st.st_mtime + 5))
+            rc, rows, _, text = hash_drive("C")
+            after = rows.get("changing.flac", {})
+            return (rc == 0 and ", 1 to read" in text
+                    and after.get("sha256") != before.get("sha256")
+                    and after.get("damaged") is True,
+                    text.strip().splitlines()[0][-50:])
+        record("M2", "a file changed since the last run is read again",
+               m2_changed)
+
+        def m2_no_false_damage():
+            sys.path.insert(0, PKG)
+            import hashes as H
+            truncated = cases["11"]["files"][0][1]
+            wrong, n = [], 0
+            for letter in "AB":
+                rc, rows, _, _ = hashes_of(letter)
+                for path, r in rows.items():
+                    if r.get("kind") != "audio":
+                        continue
+                    n += 1
+                    fam = r.get("family")
+                    want_exact = fam == "lossless"
+                    if (r.get("damaged") != (path == truncated
+                                             and letter == "A")
+                            or r.get("audio_md5_exact") != want_exact
+                            or r.get("ffmpeg") != H.ffmpeg_version()
+                            or not r.get("audio_md5")
+                            or fam == "unknown"):
+                        wrong.append("%s:%s" % (letter, path))
+            return n > 30 and not wrong, "%d audio files; wrong: %s" % (
+                n, wrong[:3])
+        record("M2", "no intact file is called damaged", m2_no_false_damage)
+
+        def m2_documented_md5():
+            rc, rows, _, _ = hashes_of("A")
+            picks = [files("1")[0]] + [P(r) for r in cases["15"]["files"]] + [
+                P(r) for r in cases["7"]["files"][:2]]
+            def documented(p):       # as printed in docs/consolidate.md
+                out = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-err_detect", "crccheck",
+                     "-i", p, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f",
+                     "md5", "-"], stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE).stdout.decode("ascii", "replace")
+                m = re.search(r"MD5=([0-9a-f]{32})", out)
+                return m.group(1) if m else None
+            bad = [p for p in picks
+                   if rows.get(os.path.relpath(p, drive["A"]).replace(
+                       "\\", "/"), {}).get("audio_md5") != documented(p)]
+            return not bad and len(picks) >= 4, "differs: %s" % bad
+        record("M2", "audio_md5 is what the documented command prints",
+               m2_documented_md5)
+
+        def m2_resume():
+            rc0, rows0, full, _ = hashes_of("A")
+            part = os.path.join(work, "hashes_A_resumed.jsonl")
+            rc1, _, _, _ = hash_drive("A", out=part, env_extra={
+                "CRATEDIGGER_TEST_HASH_STOP_AFTER": "5"})
+            with open(part, encoding="utf-8") as fh:
+                lines = [ln for ln in fh if ln.strip()]
+            with open(part + ".index.json", encoding="utf-8") as fh:
+                stopped_complete = json.load(fh).get("complete")
+            with open(part, "a", encoding="utf-8") as fh:
+                fh.write('{"path": "Music/half-writ')    # a crash mid-line
+            rc2, _, _, text = hash_drive("A", out=part)
+            with open(full, "rb") as a, open(part, "rb") as b:
+                same = a.read() == b.read()
+            with open(part + ".index.json", encoding="utf-8") as fh:
+                resumed_complete = json.load(fh).get("complete")
+            return (rc1 == 3 and len(lines) == 5 and rc2 == 0
+                    and stopped_complete is False and resumed_complete is True
+                    and "5 already hashed" in text and same,
+                    "stopped rc %s with %d rows (complete %s); resumed rc %s; "
+                    "identical %s" % (rc1, len(lines), stopped_complete, rc2,
+                                      same))
+        record("M2", "an interrupted run resumes to the same result",
+               m2_resume)
+
+        def m2_remount():
+            rc0, rows0, full, _ = hashes_of("A")
+            if not os.path.isdir(moved):
+                shutil.copytree(drive["A"], moved)
+            again = os.path.join(work, "hashes_A_moved.jsonl")
+            shutil.copyfile(full, again)
+            shutil.copyfile(full + ".index.json", again + ".index.json")
+            rc, rows, _, text = hash_drive("A", out=again, root=moved,
+                                           mapping=remount_map())
+            with open(full, "rb") as a, open(again, "rb") as b:
+                same = a.read() == b.read()
+            return (rc == 0 and ", 0 to read" in text and same,
+                    text.strip().splitlines()[0][-60:])
+        record("M2", "a volume mounted elsewhere re-reads nothing",
+               m2_remount)
+
+        def m2_all():
+            rc0, audio_rows, _, _ = hashes_of("A")
+            rc, rows, _, _ = hash_drive("A", extra=["--all"], out=os.path.join(
+                work, "hashes_A_all.jsonl"))
+            _, crows, _, _ = census_drive("A")
+            listed = {r["path"] for r in crows if not r.get("dir")}
+            other = [r for r in rows.values() if r["kind"] != "audio"]
+            ok = (rc == 0 and set(rows) == listed
+                  and set(audio_rows) < set(rows)
+                  and all(r.get("sha256") and "audio_md5" not in r
+                          for r in other)
+                  and {"archive", "container", "os_junk"}
+                  <= {r["kind"] for r in other}
+                  and all(r["kind"] == "audio" for r in audio_rows.values()))
+            return ok, "%d of %d files, %d non-audio" % (
+                len(rows), len(listed), len(other))
+        record("M2", "--all hashes every census file, audio only by default",
+               m2_all)
+
+        def m2_refusals():
+            bad = os.path.join(drive["A"], "out")
+            census_drive("A")
+            rc1, _, _, t1 = hash_drive("A", out=os.path.join(bad, "h.jsonl"))
+            if is_root():
+                return rc1 != 0 and not os.path.exists(bad), t1[-60:]
+            if not os.path.isdir(moved):
+                shutil.copytree(drive["A"], moved)
+            messy.set_readonly(moved)
+            try:
+                rc2, rows, _, t2 = hash_drive(
+                    "A", out=os.path.join(work, "ro_hashes.jsonl"),
+                    root=moved, mapping=remount_map())
+            finally:
+                messy.clear_readonly(moved)
+            return (rc1 != 0 and not os.path.exists(bad) and rc2 == 0
+                    and rows, (t1 + t2).strip()[-80:])
+        record("M2", "hash refuses output on the source; reads read-only",
+               m2_refusals)
+
+        def m2_declines():
+            sys.path.insert(0, PKG)
+            import hashes as H
+            si = {"sample_rate": 44100, "channels": 2, "bits": 20,
+                  "total_samples": 100, "md5": "ab" * 16}
+            v20, d20 = H.check_flac(si, None, 100, None)
+            v0, d0 = H.check_flac(dict(si, bits=16, md5=None), None, 100,
+                                  "cd" * 16)
+            vn, dn = H.check_flac(None, "an ID3 tag comes before fLaC",
+                                  100, None)
+            vs, ds = H.check_flac(dict(si, bits=16), None, 40, "ab" * 16)
+            cleaned = H.clean_errors(
+                "[flac @ 0x7f8e1c] invalid residual in /Volumes/E/x.flac\n",
+                ["/Volumes/E/x.flac"], "x.flac")
+            ok = (H.native_slicer(20) is None and H.native_slicer(8) is None
+                  and H.native_slicer(24) == 3
+                  and v20.startswith("not checked") and not d20
+                  and v0.startswith("not checked") and not d0
+                  and vn.startswith("not checked") and not dn
+                  and vs == "short" and ds
+                  and H.parse_streaminfo(b"ID3\x04" + b"\0" * 40)[0] is None
+                  and cleaned == ["[flac] invalid residual in x.flac"])
+            return ok, "%s | %s | %s | %s | %s" % (v20, v0, vn, vs, cleaned)
+        record("M2", "FLAC checks decline what they cannot verify",
+               m2_declines)
+
         for label in ("case 2: renamed copy is a rung 1 duplicate",
                       "case 3: retagged copy is a rung 2 duplicate",
                       "case 4: lossy copy is a rung 3 duplicate",
@@ -723,7 +1050,7 @@ def main():
         record("M6", "case 17: verify reports the corrupted copy",
                lambda: needs("verify.py", "M6"))
     finally:
-        for d in ("fixture", "again", "ro", "remount"):
+        for d in ("fixture", "again", "ro", "remount", "driveC"):
             path = os.path.join(tmp, d)
             if os.path.isdir(path):
                 messy.clear_readonly(path)

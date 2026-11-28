@@ -40,6 +40,8 @@ Under `output/volumes/<volume_id>/`, one folder per registered drive; see
 | `census.jsonl` | every file on the drive: path relative to the drive's root, size, mtime, extension, kind, and any read error. OS folders such as `$RECYCLE.BIN` get one row each, marked not walked |
 | `census.summary.json` | counts and bytes by kind and extension, unknown extensions, unreadable files, and whether to image the drive first |
 | `raw_probe.jsonl` | the drive's probe, paths relative to the drive's root, each record carrying the `volume_id` |
+| `hashes.jsonl` | one row per file, sorted by path: `sha256`, and for audio `audio_md5`, `audio_md5_exact`, `ffmpeg`, `decoded_samples`, `flac_check`, `damaged` with its reasons, and decode errors. Field detail is at the top of `cratedigger/hashes.py` |
+| `hashes.jsonl.index.json` | when the checksum run finished, the ffmpeg version, and counts |
 
 Field-by-field detail is in [coltrane.md](coltrane.md) and
 [toolkit.md](toolkit.md).

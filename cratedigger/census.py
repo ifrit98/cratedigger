@@ -22,8 +22,8 @@ extensions, unreadable files) is printed and saved beside the census as
 census.summary.json. More than 0.1% unreadable means: image the drive
 before going further.
 
-This module is also the one place the file-kind tables live; scan.py takes
-its audio list and OS-junk rules from here.
+This module is also the one place the file-kind and codec tables live;
+scan.py, hashes.py and build.py take them from here.
 """
 import argparse
 import json
@@ -75,9 +75,42 @@ MAGIC = (
     (0, b"\x30\x26\xb2\x75\x8e\x66\xcf\x11", "asf"),
     (4, b"ftyp", "mp4"),
 )
+# Sniffed formats that are audio and nothing else. MP4 and ASF headers are
+# shared with video, so those files stay in the census for review.
+SNIFFED_AUDIO = {"flac", "mp3", "ogg", "dsf", "dff", "ape", "wavpack", "tta",
+                 "musepack", "shorten", "wav", "aiff"}
+
+# ffmpeg codec names. A codec on neither list is "unknown": not guessed.
+LOSSY_CODECS = {"mp3", "mp2", "mp1", "aac", "vorbis", "opus",
+                "wmav1", "wmav2", "wmapro", "musepack7", "musepack8",
+                "ac3", "eac3"}
+LOSSLESS_CODECS = {"flac", "alac", "wavpack", "ape", "tta", "shorten",
+                   "wmalossless", "mlp", "truehd", "tak"}
+
 UNREADABLE_WARN = 0.001
 
 WORKERS = 2
+
+
+def codec_family(codec):
+    """'lossless', 'dsd', 'lossy' or 'unknown', from an ffmpeg codec name."""
+    if not codec:
+        return "unknown"
+    if codec.startswith("dsd") or codec == "dst":
+        return "dsd"
+    if codec in LOSSY_CODECS:
+        return "lossy"
+    if codec in LOSSLESS_CODECS or codec.startswith("pcm_"):
+        return "lossless"
+    return "unknown"
+
+
+def is_audio_row(row):
+    """A census row the audio passes treat as audio."""
+    if row.get("dir") or row.get("link"):
+        return False
+    return row.get("kind") == "audio" or (
+        row.get("kind") == "other" and row.get("sniff") in SNIFFED_AUDIO)
 
 
 def is_os_junk(name):
@@ -267,22 +300,9 @@ def main():
     if not os.path.isdir(root):
         sys.exit("cannot list %s: not found or not readable here (a "
                  "Mac-formatted drive is read on a Mac)" % root)
-    info = volumes.identify(root)
-    vid = info.get("volume_id")
-    if not vid:
-        sys.exit("cannot identify the volume holding %s: %s"
-                 % (root, info.get("error")))
-    if args.volume and args.volume != vid:
-        sys.exit("refusing: %s is on %s, not %s" % (root, vid, args.volume))
-    mount = info["mount"]
-    root_rel = volumes.relative_to(root, mount)
     out = os.path.abspath(args.out)
-    if volumes.inside(out, mount) or volumes.inside(
-            os.path.dirname(out), mount):
-        sys.exit("refusing: %s is on the volume being listed; the census "
-                 "never writes to it" % out)
-    if root_rel is None:
-        sys.exit("refusing: %s is not under its own mount %s" % (root, mount))
+    info = volumes.open_volume(root, args.volume, out)
+    vid, mount, root_rel = info["volume_id"], info["mount"], info["subroot"]
 
     base = volumes.long_path(os.path.realpath(mount))
     walk_root = volumes.long_path(os.path.realpath(root))

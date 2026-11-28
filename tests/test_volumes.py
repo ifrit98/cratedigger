@@ -258,6 +258,8 @@ def main():
         if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
             skip("cli: census, scan, build on a registered drive",
                  "ffmpeg/ffprobe not found")
+            skip("cli: hash needs a census, then checksums the drive",
+                 "ffmpeg/ffprobe not found")
         else:
             album = os.path.join(drive, "Artist", "Album")
             os.makedirs(album)
@@ -266,11 +268,18 @@ def main():
                             "1", os.path.join(album, "01 Track.wav")],
                            check=True)
             before = sorted(os.listdir(drive))
+            r0, c0 = cd("hash", "--volume", "old-laptop")
             r1, c1 = cd("census", "--volume", "old-laptop")
             r2, c2 = cd("scan", "--volume", "old-laptop")
             r3, c3 = cd("build")
             r4, c4 = cd("views")
+            r5, c5 = cd("hash", "--volume", "old-laptop")
             vdir = os.path.join(proj, "output", "volumes", "vol-test-D")
+            hrows = []
+            if os.path.exists(os.path.join(vdir, "hashes.jsonl")):
+                with open(os.path.join(vdir, "hashes.jsonl"),
+                          encoding="utf-8") as fh:
+                    hrows = [json.loads(ln) for ln in fh if ln.strip()]
             man = {}
             if os.path.exists(os.path.join(proj, "output", "library.json")):
                 with open(os.path.join(proj, "output", "library.json"),
@@ -290,6 +299,14 @@ def main():
                   "exit %s %s %s; %s" % (r1, r2, r3, (c1 + c2 + c3)[-80:]))
             check("cli: views refuses a drives-only project",
                   r4 != 0 and "no library folder" in c4, c4.strip()[-60:])
+            check("cli: hash needs a census, then checksums the drive",
+                  r0 != 0 and "no census of old-laptop" in c0
+                  and r5 == 0
+                  and [(h["path"], h["damaged"], bool(h["audio_md5"]))
+                       for h in hrows]
+                  == [("Artist/Album/01 Track.wav", False, True)]
+                  and sorted(os.listdir(drive)) == before,
+                  "exit %s %s; %s" % (r0, r5, (c0 + c5).strip()[-80:]))
     finally:
         os.environ.pop(V.MAP_ENV, None)
         if saved_map is not None:

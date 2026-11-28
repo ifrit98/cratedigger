@@ -246,6 +246,32 @@ def inside(path, mount):
     return relative_to(path, mount) is not None
 
 
+def open_volume(root, volume, out):
+    """The identity of the volume ROOT is on, for a pass that reads it.
+
+    Exits, saying why, unless ROOT's volume can be identified, is VOLUME
+    (when one is given), and OUT -- what the pass writes -- is on another
+    volume: a pass never writes to the drive it reads. The result is
+    identify()'s, plus `subroot`, ROOT's path on the volume.
+    """
+    info = identify(root)
+    vid = info.get("volume_id")
+    if not vid:
+        sys.exit("refusing: cannot identify the volume holding %s: %s"
+                 % (root, info.get("error")))
+    if volume and vid != volume:
+        sys.exit("refusing: %s is on %s, not %s" % (root, vid, volume))
+    subroot = relative_to(root, info["mount"])
+    if subroot is None:
+        sys.exit("refusing: %s is not under its mount %s"
+                 % (root, info["mount"]))
+    if inside(out, info["mount"]):
+        sys.exit("refusing: %s is on the volume being read; cratedigger "
+                 "never writes to a drive it reads" % out)
+    info["subroot"] = subroot
+    return info
+
+
 def multi_volume(manifest):
     """True when a manifest's paths are relative to volumes, not one root."""
     return any((r.get("volume_id") or "legacy") != "legacy"

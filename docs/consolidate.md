@@ -2,8 +2,8 @@
 
 Several old drives in, one catalogue out. This page grows with each
 milestone of the consolidation work; today it covers the read-only first
-half: registering drives, listing everything on them, and scanning and
-merging their music. Nothing here writes to any drive.
+half: registering drives, listing everything on them, scanning and merging
+their music, and checksumming it. Nothing here writes to any drive.
 
 ## Before you plug a drive in
 
@@ -70,7 +70,58 @@ USB drives stall under parallel reads. Paths are stored relative to the
 drive's root, and the scan cache follows the drive rather than its mount
 point, so a drive plugged back in under another letter is not probed again.
 
-## 4. Merge
+## 4. Checksum it
+
+```bash
+cratedigger hash --volume old-laptop          # audio files
+cratedigger hash --volume old-laptop --all    # every file the census found
+```
+
+Reads every file once for its SHA-256 and decodes every audio file with
+ffmpeg for an audio checksum: the MD5 of the decoded audio, which a retag
+does not change. It is the value this command prints, so any one file can
+be checked by hand:
+
+```bash
+ffmpeg -v error -err_detect crccheck -i FILE -map 0:a:0 -c:a pcm_s32le -f md5 -
+```
+
+Lossless checksums are exact and compare across ffmpeg versions. Lossy,
+DSD and floating-point checksums compare only between files decoded by the
+same ffmpeg version, which each row records. Two machines usually run
+different versions.
+
+A file is marked **damaged** only on hard evidence:
+
+- a FLAC whose audio does not match the MD5 stored in its own header, or
+  decodes short of the length its header gives;
+- a lossless file that decodes with errors, including a failed frame CRC
+  (FLAC, WavPack, TTA), or decodes short;
+- a DSD file that decodes with errors.
+
+A flipped byte in a FLAC, WavPack or TTA file decodes with no error unless
+the CRCs are checked, which is why they are. When cratedigger cannot verify
+a FLAC against its header (no MD5 in it, a tag in front of it, a bit depth
+other than 16, 24 or 32, more than two channels) it says "not checked"
+rather than guessing. Decode errors in a lossy file are recorded but are
+never called damage.
+
+Not damaged means no damage was found, not that the file was verified. WAV,
+AIFF, ALAC and lossy files carry no checksum of their own, and a truncated
+DSF can decode without error, so damage to those can go unseen. A FLAC
+whose `flac_check` is `ok` has been verified.
+
+This is a full read of the drive. It resumes where it stopped if
+interrupted, and a file whose size and modification time have not changed
+is not read again, even with the drive mounted somewhere else. `--all`
+checksums every file the census listed, not only the music; it is needed
+before a drive can be retired. It does not look inside OS folders such as
+`$RECYCLE.BIN`, which the census lists without walking.
+
+Reading a file can update its access time on the drive. To leave even that
+untouched, mount the drive read-only.
+
+## 5. Merge
 
 ```bash
 cratedigger build

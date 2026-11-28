@@ -45,6 +45,7 @@ cratedigger init --library "D:\Music" --artist "Bill Evans"
 | `census --volume NAME` | list every file on a registered drive, by kind |
 | `scan` | probe every file. **The slow stage** (~750 files/min) |
 | `scan --volume NAME` | probe a registered drive instead of the library |
+| `hash --volume NAME [--all]` | file and audio checksums for a registered drive, audio only unless `--all`. A full read of the drive; resumes if stopped |
 | `build` | derive the manifest, merging every scanned drive. Seconds |
 | `views` | generate playlists. Seconds |
 | `browse` | build the interactive browser |

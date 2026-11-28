@@ -21,6 +21,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 
+import census
 import credits
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -641,22 +642,15 @@ def detect_medium(folder_name, codecs):
     return "Unknown"
 
 
-# ffmpeg codec names. A codec on neither list is "Unknown" rather than
-# guessed into a tier from its bit depth.
-LOSSY_CODECS = {"mp3", "mp2", "mp1", "aac", "vorbis", "opus",
-                "wmav1", "wmav2", "wmapro", "musepack7", "musepack8",
-                "ac3", "eac3"}
-LOSSLESS_CODECS = {"flac", "alac", "wavpack", "ape", "tta", "shorten",
-                   "wmalossless", "mlp", "truehd", "tak"}
-
-
 def quality_tier(codec, bits, rate):
-    if codec and (codec.startswith("dsd") or codec == "dst"):
+    # A codec on neither of census's lists is "Unknown" rather than guessed
+    # into a tier from its bit depth.
+    family = census.codec_family(codec)
+    if family == "dsd":
         return "DSD"
-    if codec in LOSSY_CODECS:
+    if family == "lossy":
         return "Lossy"
-    if codec and codec not in LOSSLESS_CODECS \
-            and not codec.startswith("pcm_"):
+    if codec and family == "unknown":
         return "Unknown"
     b = bits or 0
     r = rate or 0

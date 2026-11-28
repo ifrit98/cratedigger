@@ -17,6 +17,7 @@ Commands
   status    configuration, artist profile, vocabulary and build state
   volumes   register drives by serial; list them and where they are now
   census    list every file on a registered drive, by kind
+  hash      file and audio checksums for a registered drive
   scan      probe every audio file            (the slow stage)
   build     derive the manifest; merges every scanned drive
   views     generate the playlist splines     (seconds)
@@ -543,6 +544,24 @@ def cmd_census(args):
     run("census.py", argv, f"census of {v['alias']}")
 
 
+def cmd_hash(args):
+    cfg = load_config()
+    v, mount = connected_volume(cfg, args.volume)
+    vdir = volume_dir(cfg, v["id"])
+    cen = os.path.join(vdir, "census.jsonl")
+    if not os.path.exists(cen):
+        sys.exit(f"no census of {v['alias']} yet -- run:  "
+                 f"{PROG} census --volume {v['alias']}")
+    argv = ["--root", mount, "--volume", v["id"], "--census", cen,
+            "--out", os.path.join(vdir, "hashes.jsonl"),
+            "--probe", os.path.join(vdir, "raw_probe.jsonl"),
+            "--workers", str(args.workers)]
+    for flag in ("all", "retry_errors"):
+        if getattr(args, flag):
+            argv.append("--" + flag.replace("_", "-"))
+    run("hashes.py", argv, f"checksums for {v['alias']}")
+
+
 def cmd_scan(args):
     cfg = load_config()
     out = out_dir(cfg)
@@ -875,7 +894,9 @@ def cmd_results(args):
     for vid in (sorted(os.listdir(vroot)) if os.path.isdir(vroot) else []):
         for f, why in (("census.jsonl", "every file on the drive, by kind"),
                        ("raw_probe.jsonl", "the drive's probe; hours to "
-                        "rebuild on an old drive")):
+                        "rebuild on an old drive"),
+                       ("hashes.jsonl", "file and audio checksums; a full "
+                        "read of the drive")):
             path = os.path.join(vroot, vid, f)
             if os.path.exists(path):
                 found += 1
@@ -1031,6 +1052,15 @@ def build_parser():
                    help="read 16 bytes of unknown files to find audio")
     p.add_argument("--workers", type=int, default=2)
     p.set_defaults(fn=cmd_census)
+
+    p = sub.add_parser("hash",
+                       help="file and audio checksums for a registered drive")
+    p.add_argument("--volume", required=True, metavar="ALIAS")
+    p.add_argument("--all", action="store_true",
+                   help="every file, not only audio (needed to retire it)")
+    p.add_argument("--retry-errors", action="store_true")
+    p.add_argument("--workers", type=int, default=2)
+    p.set_defaults(fn=cmd_hash)
 
     p = sub.add_parser("scan", help="probe every audio file")
     p.add_argument("--workers", type=int, default=None,

@@ -41,10 +41,7 @@ BASE = ROOT
 VOLUME = None
 
 AUDIO_EXT = census.AUDIO_EXT
-# Sniffed formats that are audio and nothing else. MP4 and ASF headers are
-# shared with video, so those files stay in the census for review.
-SNIFFED_AUDIO = {"flac", "mp3", "ogg", "dsf", "dff", "ape", "wavpack", "tta",
-                 "musepack", "shorten", "wav", "aiff"}
+SNIFFED_AUDIO = census.SNIFFED_AUDIO
 CONTAINER_EXT = {".iso"}
 SIDECAR_EXT = {".cue", ".log", ".txt", ".nfo", ".pdf", ".md5", ".sfv",
                ".accurip", ".jpg", ".jpeg", ".png", ".webp", ".m3u",
@@ -250,25 +247,6 @@ def write_index(out, root, counts, volume=None, mount=None, subroot=None):
         pass
 
 
-def open_volume(root, volume, out):
-    """(mount, subroot) for a volume scan, or exit saying why not."""
-    info = volumes.identify(root)
-    vid = info.get("volume_id")
-    if not vid:
-        sys.exit("refusing: cannot identify the volume holding %s: %s"
-                 % (root, info.get("error")))
-    if vid != volume:
-        sys.exit("refusing: %s is on %s, not %s" % (root, vid, volume))
-    mount = info["mount"]
-    subroot = volumes.relative_to(root, mount)
-    if subroot is None:
-        sys.exit("refusing: %s is not under its mount %s" % (root, mount))
-    if volumes.inside(out, mount):
-        sys.exit("refusing: %s is on the volume being scanned; a scan never "
-                 "writes to a source volume" % out)
-    return mount, subroot
-
-
 def main():
     global ROOT, OUT, WORKERS, BASE, VOLUME
     ap = argparse.ArgumentParser(
@@ -295,8 +273,9 @@ def main():
     if args.from_census and not args.volume:
         sys.exit("--from-census needs --volume")
     if args.volume:
-        mount, subroot = open_volume(os.path.abspath(ROOT), args.volume,
-                                     os.path.abspath(OUT))
+        info = volumes.open_volume(os.path.abspath(ROOT), args.volume,
+                                   os.path.abspath(OUT))
+        mount, subroot = info["mount"], info["subroot"]
         VOLUME = args.volume
         BASE = volumes.long_path(os.path.realpath(mount))
         ROOT = volumes.long_path(os.path.realpath(ROOT))
