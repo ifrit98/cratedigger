@@ -25,6 +25,11 @@ that violates one will be declined however good it otherwise is.
    - A write creates a new file under a temporary name, checks it, then
      renames it into place. An existing file is never overwritten, and
      nothing is deleted except a pass's own temporary files.
+   - A file on a copy volume that a reviewed repair plan names as damaged
+     is moved, never deleted, into `.cratedigger/quarantine/<run>/` on
+     that volume, and only while it still has the bytes the plan was made
+     from. The ledger and logs cratedigger keeps on a copy volume are
+     append-only.
    - No code path opens an existing audio file for writing except
      `cratedigger tags`. It is opt-in per run, backs up every tag before
      writing and has a verified undo; on registered drives it writes to copy

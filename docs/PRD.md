@@ -73,7 +73,9 @@ Load-bearing, not decorative — several have already caught real bugs.
    moved, renamed, retagged or deleted. Consolidation writes only to
    registered copy volumes (the NAS library, the essentials drive, cards),
    from a plan you have reviewed, run with `--execute`, and never overwrites
-   a file; tag writing stays opt-in. The audit verifies every path it claims;
+   or deletes a file. A damaged copy a reviewed repair plan replaces is
+   moved into quarantine on the same volume, never deleted. Tag writing
+   stays opt-in. The audit verifies every path it claims;
    it never modifies one.
 2. **A wrong answer is worse than none.** Extraction declines rather than
    guesses. Anything uncertain carries a confidence and a source.
