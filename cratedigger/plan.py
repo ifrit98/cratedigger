@@ -198,19 +198,26 @@ def top_folders(mount):
         return []
 
 
-def adoptable(path, kind, rel, containers):
+def adoptable(path, kind, rel, containers, root=""):
     """Whether a file that isn't audio is copied with album REL, the
-    deepest album folder above it. Only an album's own files go with it: a
-    drive root, or a folder that holds other albums, doesn't hand its
-    documents and photos to whichever album sits there."""
+    deepest album folder above it. Only an album's own files go with it:
+    those in its folder; its pictures at any depth; its sidecars and
+    playlists one folder down. A folder that holds other albums keeps only
+    the pictures, sidecars and playlists directly in it. Loose tracks in
+    the root the census listed (ROOT, "" for the whole drive) keep only the
+    files beside them, so they don't hand the drive's documents and photos
+    to the music share."""
     here = os.path.dirname(path) == rel["path"]
     if rel["path"] in containers:
         return here and kind in COMPANION
     if here:
         return True
-    inner = path[len(rel["path"]) + 1:] if rel["path"] else path
-    return (rel["path"] != "" and inner.count("/") == 1
-            and kind in COMPANION)
+    if rel["path"] in ("", root):
+        return False
+    if kind == "image":
+        return True
+    inner = path[len(rel["path"]) + 1:]
+    return inner.count("/") == 1 and kind in COMPANION
 
 
 def shorten(name, limit, original):
@@ -701,7 +708,8 @@ def build_plan(args):
         if audio:
             row["note"] = "audio the scan did not catalogue"
         if rel is not None and not audio and not adoptable(
-                row["path"], row["kind"], rel, containers[vid]):
+                row["path"], row["kind"], rel, containers[vid],
+                data[vid]["scope"]):
             row["status"], row["reason"] = "skipped", (
                 "not an album's own file (%s): it is outside the album "
                 "folders, or in a folder that holds other albums" %

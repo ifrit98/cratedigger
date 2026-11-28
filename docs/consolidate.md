@@ -281,11 +281,12 @@ top-level folders, so an artist meets the folder spelling already there. Every f
   Music app's library, links, unreadable files, files that aren't an
   album's own, and the sidecars of a copy that isn't kept.
 
-An album's own files are those in its folder, and the images, sidecars and
-playlists one folder down (scans, artwork). A folder that holds other
-albums keeps only its images, sidecars and playlists, and nothing below.
-So loose tracks at a drive's root don't take the drive's documents and
-photos with them into the music share.
+An album's own files are those in its folder, its pictures at any depth
+(scans, artwork), and the sidecars and playlists one folder down. A folder
+that holds other albums keeps only the pictures, sidecars and playlists
+directly in it. Loose tracks at the root the census listed keep only the
+files beside them. So they don't take the drive's documents and photos
+with them into the music share.
 
 A cluster's keeper is the one you chose in `duplicates_decisions.csv`, or
 the preselected one. A cluster with neither is undecided, and every copy in
