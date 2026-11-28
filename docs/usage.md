@@ -51,6 +51,10 @@ cratedigger init --library "D:\Music" --artist "Bill Evans"
 | `build` | derive the manifest, merging every scanned drive. Seconds |
 | `plan [--to ALIAS]` | write the copy plan and its restore record: every file on every source drive, copied, duplicate or skipped, with where it goes. Changes no drive |
 | `plan --check RUN` | check a written plan: every file accounted for once, destinations unique, every record copy intact, and it fits |
+| `copy --plan RUN [--execute]` | copy a reviewed plan to the NAS, byte for byte, checking each file twice; never overwrites; resumable. A dry run without `--execute` |
+| `verify --volume NAME [--quick \| --sample PCT]` | re-check the NAS, or its backup, against the ledger; write a repair plan for what is missing or damaged |
+| `retire-check --volume NAME` | say whether a source drive can be retired, and list what is outstanding |
+| `volumes mark SHARE [--execute]` | write the marker that names a network share, so it can be registered |
 | `views` | generate playlists. Seconds |
 | `browse` | build the interactive browser |
 | `audit` | adversarial data checks; exits with the HIGH count |

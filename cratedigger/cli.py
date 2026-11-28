@@ -170,6 +170,7 @@ def run(script, args, label=None, allow=()):
         sys.exit(f"!! {script} exited {proc.returncode}")
     if label:
         print(f"    [{time.time() - t0:.1f}s]", flush=True)
+    return proc.returncode
 
 
 def survey(root):
@@ -448,6 +449,17 @@ def connected_volume(cfg, name):
 def cmd_volumes(args):
     if args.action == "add":
         return volumes_add(args)
+    if args.action == "mark":
+        if not args.target:
+            sys.exit(f"usage: {PROG} volumes mark SHARE_ROOT [--execute]")
+        cfg = load_config(required=False)
+        argv = ["mark", args.target]
+        if cfg.get("_path"):
+            argv += ["--config", cfg["_path"]]
+        if args.execute:
+            argv.append("--execute")
+        run("guard.py", argv)
+        return
     cfg = load_config()
     if args.action == "where":
         if not args.target:
@@ -502,8 +514,8 @@ def volumes_add(args):
         hint = ""
         if info.get("remote"):
             hint = ("\n  A network share is identified by a marker file at "
-                    "its root. cratedigger\n  will only create one once "
-                    "writes to copy volumes are approved (M6).")
+                    "its root. Write one with:\n    "
+                    f"{PROG} volumes mark {path}")
         sys.exit(f"cannot register {path}: {info.get('error')}{hint}")
     clash = next((v for v in vols if v.get("id") == vid), None)
     if clash and not (target and target.get("id") == vid):
@@ -750,6 +762,35 @@ def cmd_plan(args):
     if args.run_id:
         argv += ["--run-id", args.run_id]
     run("plan.py", argv, "planning the copy")
+
+
+def cmd_copy(args):
+    """Copy a plan to the NAS. Without --execute, says what it would do."""
+    cfg = load_config()
+    argv = ["--config", cfg["_path"], "--out", out_dir(cfg),
+            "--plan", args.plan]
+    if args.execute:
+        argv.append("--execute")
+    run("copier.py", argv, "copying plan %s" % args.plan
+        if args.execute else "copy plan %s (dry run)" % args.plan)
+
+
+def cmd_verify(args):
+    cfg = load_config()
+    argv = ["--config", cfg["_path"], "--out", out_dir(cfg),
+            "--volume", args.volume]
+    if args.quick:
+        argv.append("--quick")
+    if args.sample is not None:
+        argv += ["--sample", str(args.sample)]
+    run("verify.py", argv, f"verifying {args.volume}")
+
+
+def cmd_retire_check(args):
+    cfg = load_config()
+    sys.exit(run("retire.py", ["--config", cfg["_path"], "--out",
+                               out_dir(cfg), "--volume", args.volume],
+                 f"can {args.volume} be retired?", allow=(1,)))
 
 
 def cmd_apply(args):
@@ -1111,13 +1152,17 @@ def build_parser():
 
     p = sub.add_parser("volumes",
                        help="register drives; list them; find one")
-    p.add_argument("action", choices=["add", "list", "where"])
+    p.add_argument("action", choices=["add", "list", "where", "mark"])
     p.add_argument("target", nargs="?",
-                   help="add: a path on the drive; where: an alias or ID")
+                   help="add: a path on the drive; where: an alias or ID; "
+                        "mark: a network share's root")
     p.add_argument("--alias", help="add: a short name, e.g. old-laptop")
     p.add_argument("--role", choices=volumes.ROLES, default="source")
     p.add_argument("--replica-of", dest="replica_of", metavar="ALIAS",
                    help="add --role backup: the primary it copies")
+    p.add_argument("--execute", action="store_true",
+                   help="mark: write the marker (otherwise only say what "
+                        "would be written)")
     p.set_defaults(fn=cmd_volumes)
 
     p = sub.add_parser("census", help="list every file on a registered drive")
@@ -1203,6 +1248,29 @@ def build_parser():
     p.add_argument("--check", default=None, metavar="RUN",
                    help="check a written plan before it is executed")
     p.set_defaults(fn=cmd_plan)
+
+    p = sub.add_parser("copy",
+                       help="copy a reviewed plan to the NAS, byte for byte "
+                            "(dry run without --execute)")
+    p.add_argument("--plan", required=True, metavar="RUN")
+    p.add_argument("--execute", action="store_true")
+    p.set_defaults(fn=cmd_copy)
+
+    p = sub.add_parser("verify",
+                       help="re-check a copy volume or its backup against "
+                            "the ledger")
+    p.add_argument("--volume", required=True, metavar="ALIAS")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--quick", action="store_true",
+                   help="presence and size only (never counts as verified)")
+    g.add_argument("--sample", type=float, metavar="PERCENT",
+                   help="re-hash this share of the files, at random")
+    p.set_defaults(fn=cmd_verify)
+
+    p = sub.add_parser("retire-check",
+                       help="say whether a source drive can be retired")
+    p.add_argument("--volume", required=True, metavar="ALIAS")
+    p.set_defaults(fn=cmd_retire_check)
 
     p = sub.add_parser("tags",
                        help="write tags into your files (opt-in, reversible)")

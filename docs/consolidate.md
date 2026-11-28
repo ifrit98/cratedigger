@@ -1,10 +1,11 @@
 # Consolidating old drives
 
-Several old drives in, one catalogue out. This page grows with each
-milestone of the consolidation work; today it covers the read-only first
-half: registering drives, listing everything on them, scanning and
-checksumming their music, measuring its quality, and merging it into one
-catalogue with its duplicates found. Nothing here writes to any drive.
+Several old drives in, one library out. This page grows with each
+milestone of the consolidation work. Steps 1 to 8 read the drives and plan
+the copy, and write to no drive. Steps 9 to 11 copy to the NAS, prove the
+copies, and say when an old drive can be retired. Those write to the NAS
+only, from a plan you reviewed, and only with `--execute`. A source drive is
+never written.
 
 ## Before you plug a drive in
 
@@ -34,8 +35,18 @@ cratedigger volumes where old-laptop
 ```
 
 A network share has no serial of its own, so it is identified by a marker
-file at its root (`.cratedigger/volume.json`). cratedigger does not create
-markers yet; registering a share waits for that.
+file at its root (`.cratedigger/volume.json`). Write one, then register the
+share:
+
+```bash
+cratedigger volumes mark \\SERVER\SHARE           # says what it would write
+cratedigger volumes mark \\SERVER\SHARE --execute
+cratedigger volumes add \\SERVER\SHARE --alias nas --role primary
+```
+
+A marker is written only at a share's root, never over an existing one,
+and never on a local drive (a drive is identified by its serial) or on a
+volume registered as a source, backup or scratch.
 
 The same FAT, exFAT or NTFS drive gets one ID on Windows and on Linux, but a
 different one on a Mac, which does not report those serials. Register a
@@ -277,9 +288,9 @@ case. Every change is logged in `copies.csv`.
 every record folder, and each copy is read back against its
 `SHA256SUMS.txt`. A run folder is never rewritten. Record folders inside the
 output folder, or on a source, backup or scratch drive, are refused. The
-copier (M6) will also write the record to the NAS beside the library, so the
-NAS backup holds it too. It will copy nothing unless the record is intact on
-a drive other than the NAS.
+copier also writes the record to the NAS beside the library, so the NAS's
+backup holds it too. It copies nothing unless the record is intact on a
+drive other than the NAS.
 
 A plan is executable only when every file to copy has a checksum (`hash
 --volume NAME --all`), the NAS is connected with 5% to spare, and a record
@@ -293,3 +304,113 @@ To restore a drive by hand, take its rows of `files.csv` and copy each file
 back from `dest_path` (or `keeper_dest_path` for a duplicate). `sha256`
 confirms it for copies and same-bytes duplicates. A rung 2 or 3 duplicate
 (a retagged or lossy copy) restores as its keeper.
+
+## 9. Copy it
+
+```bash
+cratedigger copy --plan 20261128-143000             # a dry run
+cratedigger copy --plan 20261128-143000 --execute
+```
+
+The dry run checks everything and writes nothing. It shows how many files
+are to copy, what is done already, the space, and which drives are
+connected. With `--execute` the copier refuses when:
+
+- the run folder doesn't match its `SHA256SUMS.txt`, or isn't executable;
+- the catalogue, a census, a probe, the checksums or the decisions it was
+  made from have changed (plan again);
+- the layout in `cratedigger.json` changed, or a drive it names has another
+  role. Registering another drive afterwards, such as the backup, is fine;
+- the record isn't intact in a record folder on a drive other than the NAS;
+- it doesn't fit.
+
+Then it writes the record to `.cratedigger/records/<run>/` on the NAS and
+reads it back, before any music. Each file is read from its source once,
+hashed as it is written to `<name>.cdpart`, synced, read back and hashed
+again. Both checksums must equal the plan's before the file gets its name,
+and nothing is ever overwritten. A different file already at a destination
+is refused and left as it is; move it aside yourself, then run the copy
+again. Each copied file gets a row in `.cratedigger/ledger.csv` on the NAS.
+That ledger is append-only, so where a path has two rows the last one counts.
+
+The copy works one source drive at a time, in path order, so old disks read
+sequentially. Stop it at any point, even by pulling a cable, and no file is
+left half-written under its real name. Run the same command again: it
+removes the `.cdpart` files its plan made (the only files it ever deletes),
+skips what is done, and carries on. Each run's log is in `output/logs/`.
+One copy to the NAS runs at a time: a second, started from the same output
+folder, is refused while the first is running. Don't copy to the NAS from
+two machines at once.
+
+## 10. Verify the NAS and its backup
+
+```bash
+cratedigger verify --volume nas
+cratedigger verify --volume nas-usb             # after the backup has run
+cratedigger verify --volume nas --quick         # presence and size only
+cratedigger verify --volume nas --sample 5      # re-hash 5%, at random
+```
+
+Register the NAS's USB backup as its replica first:
+
+```bash
+cratedigger volumes add F:\ --alias nas-usb --role backup --replica-of nas
+```
+
+A full verify re-hashes every file in the ledger. A backup is checked
+against the NAS's ledger, or its own copy of it when the NAS isn't
+connected. Each file is reported as:
+
+- **ok**;
+- **tags changed**: the audio is the same, so the tags were edited. No tag
+  run is logged yet, so each one is listed;
+- **damaged**: the audio differs or no longer decodes. A lossy file decoded
+  by another version of ffmpeg is **changed, can't tell** instead, because
+  decoders differ in their last bits;
+- **changed**: a file that isn't audio has different bytes;
+- **missing**.
+
+Files on the volume that aren't in the ledger, and `.cdpart` files from an
+interrupted copy, are listed too. The report is in `output/verify/`.
+
+When files on the NAS are damaged or missing, verify writes a repair plan
+(`output/plan/repair-nas-<time>/`, and every record folder). For each file it
+names a healthy copy, from the backup or the drive it came from, whichever
+still matches the ledger's SHA-256 when the plan is made. cratedigger never
+overwrites or deletes a damaged file. Move it out of the library yourself,
+then verify again. The file is now listed as missing, and the new repair
+plan is executable:
+
+```bash
+cratedigger plan --check repair-nas-20261201-090000
+cratedigger copy --plan repair-nas-20261201-090000 --execute
+```
+
+cratedigger never writes the backup. If it is damaged, repair the NAS first
+if needed, then let the NAS's backup job refresh it.
+
+## 11. Retire a drive
+
+```bash
+cratedigger retire-check --volume old-laptop
+```
+
+The answer is yes only when:
+
+- the drive is connected, and its files are just as the census found them,
+  so nothing was added or changed since;
+- every file has a checksum (`hash --volume NAME --all`);
+- every file is copied, or is a duplicate of a copied keeper, at its
+  current checksum. The copy is in the NAS's ledger, and was re-hashed and
+  found intact on the NAS and on every registered backup of it, after it was
+  copied. A `--quick` verify never counts; a sample counts only for the
+  files it drew. The latest result decides, so a copy found damaged since is
+  a no;
+- every file a plan skipped is accepted in `output/retire_acceptance.csv`.
+
+When the answer is no, the outstanding files are in
+`output/retire/<alias>-<time>.csv`. For the skipped ones you are content to
+leave behind, fill in `reason`, and save the rows as
+`output/retire_acceptance.csv`. Retagged or lossy duplicates (rungs 2 and
+3) restore as their keeper, not byte for byte. They are listed in
+`output/retire/<alias>-<time>-restores-as-keeper.csv`. retire-check never wipes anything; that is yours to do.

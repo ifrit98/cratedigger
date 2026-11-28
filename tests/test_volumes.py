@@ -9,6 +9,7 @@ The CLI checks run `python -m cratedigger` from a folder outside the repo,
 the way it runs once installed, with the test volume map set so nothing
 real is touched.
 """
+import csv
 import json
 import ntpath
 import os
@@ -266,6 +267,8 @@ def main():
                  "ffmpeg/ffprobe not found")
             skip("cli: plan, check, and clean leaves the restore record",
                  "ffmpeg/ffprobe not found")
+            skip("cli: copy, verify, retire-check; clean makes a plan stale",
+                 "ffmpeg/ffprobe not found")
         else:
             album = os.path.join(drive, "Artist", "Album")
             os.makedirs(album)
@@ -362,16 +365,37 @@ def main():
                 json.dump(cfg, fh, indent=1)
             rp, tp = cd("plan", "--run-id", "t1")
             rk, tk = cd("plan", "--check", "t1")
+            nas0 = os.listdir(nas)
+            # copy: a dry run, then for real; verify; retire-check
+            rd, td = cd("copy", "--plan", "t1")
+            nas1 = os.listdir(nas)
+            rx, tx = cd("copy", "--plan", "t1", "--execute")
+            rv, tv = cd("verify", "--volume", "nas")
+            rr, tr = cd("retire-check", "--volume", "old-laptop")
             rl, tl = cd("clean", "all", "--yes")
+            rs, ts = cd("copy", "--plan", "t1", "--execute")
             kept = [os.path.join(proj, "output", "plan", "t1", "files.csv"),
                     os.path.join(recs, "t1", "files.csv")]
             check("cli: plan, check, and clean leaves the restore record",
                   ra == rp == rk == rl == 0
                   and all(os.path.exists(k) for k in kept)
-                  and "checks passed" in tk and os.listdir(nas) == []
+                  and "checks passed" in tk and nas0 == []
                   and sorted(os.listdir(drive)) == before,
                   "exit %s %s %s %s; %s" % (ra, rp, rk, rl,
                                             (ta + tp + tk).strip()[-160:]))
+            ledger = os.path.join(nas, ".cratedigger", "ledger.csv")
+            rows = []
+            if os.path.exists(ledger):
+                with open(ledger, encoding="utf-8-sig") as fh:
+                    rows = list(csv.DictReader(fh))
+            check("cli: copy, verify, retire-check; clean makes a plan stale",
+                  rd == 0 and nas1 == [] and "dry run" in td
+                  and rx == 0 and len(rows) == 1 and rv == 0
+                  and rr == 1 and "no backup of nas" in tr
+                  and rs != 0 and "stale" in ts
+                  and sorted(os.listdir(drive)) == before,
+                  "exit %s %s %s %s %s; %s" % (
+                      rd, rx, rv, rr, rs, (tx + tv + tr + ts).strip()[-200:]))
     finally:
         os.environ.pop(V.MAP_ENV, None)
         if saved_map is not None:

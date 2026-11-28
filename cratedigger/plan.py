@@ -1004,6 +1004,22 @@ def check_run(folder, workers=None):
     say(bool(other), "the record is intact on a drive other than the "
         "destination", "%d drive(s)" % len(other))
 
+    if meta.get("kind") == "repair":
+        # written by verify: no census behind it, one row per file to repair
+        files = read_csv(os.path.join(folder, "files.csv"))
+        copies = read_csv(os.path.join(folder, "copies.csv"))
+        listed = {f["path"] for f in files if f.get("source_volume_id")}
+        dests = [c["dest_path"] for c in copies]
+        say(len(dests) == len(set(dests)) and set(dests) == listed
+            and all(c["sha256"] for c in copies),
+            "a repair plan: each file with a healthy copy is copied once, "
+            "with its SHA-256", "%d of %d files" % (len(copies), len(files)))
+        blockers = meta.get("not_executable_because") or []
+        say(not blockers, "the plan found nothing that stops it",
+            "; ".join(blockers))
+        print("\n%d/%d checks passed" % (sum(results), len(results)))
+        return 0 if all(results) else 1
+
     files = read_csv(os.path.join(folder, "files.csv"))
     copies = read_csv(os.path.join(folder, "copies.csv"))
     dups = read_csv(os.path.join(folder, "duplicates.csv"))

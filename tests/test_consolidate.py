@@ -37,7 +37,7 @@ sys.path.insert(0, HERE)
 from fixtures import messy  # noqa: E402
 
 # Milestones whose checks must pass. Add one when it lands.
-ENABLED = ("M0", "M1", "M2", "M3", "M4")
+ENABLED = ("M0", "M1", "M2", "M3", "M4", "M6")
 
 CASE_COUNT = 18      # recomputed in main() from the enabled checks
 
@@ -48,6 +48,10 @@ HASHES = os.path.join(PKG, "hashes.py")
 QUALITY = os.path.join(PKG, "quality.py")
 FINGERPRINT = os.path.join(PKG, "fingerprint.py")
 PLAN = os.path.join(PKG, "plan.py")
+GUARD = os.path.join(PKG, "guard.py")
+COPIER = os.path.join(PKG, "copier.py")
+VERIFY = os.path.join(PKG, "verify.py")
+RETIRE = os.path.join(PKG, "retire.py")
 BUILD_PY = os.path.join(PKG, "build.py")
 
 
@@ -344,10 +348,11 @@ def main():
         work = os.path.join(tmp, "work")
         os.makedirs(work)
 
-        def run_py(script, args, mapping=None, cwd=None):
+        def run_py(script, args, mapping=None, cwd=None, env_extra=None):
             env = dict(os.environ, PYTHONIOENCODING="utf-8")
             env["CRATEDIGGER_VOLUME_MAP"] = json.dumps(
                 base_map if mapping is None else mapping)
+            env.update(env_extra or {})
             p = subprocess.run([sys.executable, script] + list(args),
                                stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, env=env, cwd=cwd)
@@ -2398,10 +2403,794 @@ def main():
                 k for k in "AB" if after[k] != m4["before"][k]]
         record("M4", "planning never touches a source drive",
                m4_sources_untouched)
+        # ===================== M6: copy, verify, retire-check (guard.py,
+        # copier.py, verify.py, retire.py). Its own NAS, backup and record
+        # folders, and its own plan, so nothing M4's checks did leaks in.
+        m6dir = os.path.join(work, "m6")
+        nas6 = os.path.join(m6dir, "nas")
+        usb6 = os.path.join(m6dir, "usb")
+        recs6 = os.path.join(m6dir, "recs")
+        nas7 = os.path.join(m6dir, "nas7")      # faults are tried here
+        m6 = {}
+
+        def m6_map(extra=None):
+            m = m4_map()
+            m.update({nas6: "vol-test-N6", usb6: "vol-test-U6",
+                      recs6: "vol-test-R6", nas7: "vol-test-N7"})
+            m.update(extra or {})
+            return m
+
+        def m6_config(name="m6.json", backup=False, layout=None):
+            cfg = {"mode": "library", "output": "output", "volumes": [
+                {"id": vid["A"], "alias": "laptop", "role": "source"},
+                {"id": vid["B"], "alias": "tower", "role": "source"},
+                {"id": "vol-test-N6", "alias": "nas", "role": "primary",
+                 "last_mount": nas6}], "records": [recs6]}
+            if backup:
+                cfg["volumes"].append(
+                    {"id": "vol-test-U6", "alias": "nas-usb",
+                     "role": "backup", "replica_of": "nas",
+                     "last_mount": usb6})
+            if layout:
+                cfg["layout"] = layout
+            path = os.path.join(m4_project()["proj"], name)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh, indent=1)
+            return path
+
+        def m6_project():
+            if not m6:
+                p = m4_project()
+                for d in (nas6, recs6):
+                    os.makedirs(d, exist_ok=True)
+                cfg = m6_config()
+                rc, text = run_py(PLAN, ["--config", cfg, "--out", p["out"],
+                                         "--run-id", "c1"], m6_map())
+                folder = os.path.join(p["out"], "plan", "c1")
+                m6.update(cfg=cfg, out=p["out"], folder=folder,
+                          planned=(rc, text), sheets=sheets(folder))
+            return m6
+
+        def copy_run(extra=(), cfg=None, env=None):
+            p = m6_project()
+            return run_py(COPIER, ["--config", cfg or p["cfg"], "--out",
+                                   p["out"], "--plan", "c1"] + list(extra),
+                          m6_map(), env_extra=env)
+
+        def tree_files(root, skip_own=True):
+            got = {}
+            for d, subs, fs in os.walk(root):
+                if skip_own:
+                    subs[:] = [x for x in subs if x != ".cratedigger"]
+                for f in fs:
+                    full = os.path.join(d, f)
+                    got[os.path.relpath(full, root).replace("\\", "/")] = \
+                        full
+            return got
+
+        def ledger_of(root):
+            path = os.path.join(root, ".cratedigger", "ledger.csv")
+            last, n = {}, 0
+            if os.path.exists(path):
+                with open(path, encoding="utf-8-sig", newline="") as fh:
+                    for row in csv.DictReader(fh):
+                        last[row["path"]] = row
+                        n += 1
+            return last, n
+
+        def with_map(mapping, fn):
+            saved = os.environ.get("CRATEDIGGER_VOLUME_MAP")
+            os.environ["CRATEDIGGER_VOLUME_MAP"] = json.dumps(mapping)
+            try:
+                return fn()
+            finally:
+                if saved is None:
+                    os.environ.pop("CRATEDIGGER_VOLUME_MAP", None)
+                else:
+                    os.environ["CRATEDIGGER_VOLUME_MAP"] = saved
+
+        def m6_guard():
+            sys.path.insert(0, PKG)
+            import guard as G
+            m6_project()
+            vols = json.load(open(m6["cfg"], encoding="utf-8"))["volumes"]
+            twin = vols + [{"id": "vol-test-N6", "alias": "nas-usb",
+                            "role": "backup", "replica_of": "nas"}]
+            cases_ = {
+                "source": (os.path.join(drive["A"], "x.flac"), vols, False),
+                "unregistered": (os.path.join(recs6, "x"), vols, False),
+                "own dir, music": (os.path.join(
+                    nas6, ".cratedigger", "x.flac"), vols, False),
+                "music, own": (os.path.join(nas6, "x.flac"), vols, True),
+                "volume root": (nas6, vols, False),
+                "escapes by ..": (os.path.join(nas6, "..", "recs", "x"),
+                                  vols, False),
+                "id shared with a backup": (os.path.join(nas6, "x.flac"),
+                                            twin, False),
+                "a .cdpart name": (os.path.join(nas6, "x.cdpart"), vols,
+                                   False)}
+
+            def go():
+                got = {}
+                for k, (pth, vs, own) in cases_.items():
+                    try:
+                        G.writable(pth, vs, own=own)
+                        got[k] = "allowed"
+                    except G.Refused:
+                        got[k] = "refused"
+                ok_music = G.writable(os.path.join(nas6, "A", "x.flac"),
+                                      vols)["volume_id"]
+                ok_own = G.writable(os.path.join(nas6, ".cratedigger",
+                                                 "ledger.csv"), vols,
+                                    own=True)["volume_id"]
+                return got, ok_music, ok_own
+            got, ok_music, ok_own = with_map(m6_map(), go)
+            try:
+                G.remove_own_temp(os.path.join(m6dir, "keep.flac"))
+                deleted = "allowed"
+            except G.Refused:
+                deleted = "refused"
+            a, b = os.path.join(m6dir, "p.cdpart"), os.path.join(m6dir, "p")
+            for f, data in ((a, b"new"), (b, b"old")):
+                with open(f, "wb") as fh:
+                    fh.write(data)
+            try:
+                G.place(a, b)
+                placed = "replaced"
+            except FileExistsError:
+                placed = "refused"
+            kept = open(b, "rb").read() == b"old" and os.path.exists(a)
+            for f in (a, b):
+                os.remove(f)
+            ok = (set(got.values()) == {"refused"}
+                  and ok_music == ok_own == "vol-test-N6"
+                  and deleted == "refused" and placed == "refused" and kept)
+            return ok, "%s; delete %s; place over a file %s" % (
+                {k: v for k, v in got.items() if v != "refused"} or
+                "all refused", deleted, placed)
+        record("M6", "guard: only copy volumes, never .cratedigger for "
+               "music, never overwrite", m6_guard)
+
+        def m6_no_deletes():
+            # every delete or replace in the package, against an allow-list
+            pat = re.compile(r"\bos\.(remove|unlink|rmdir|removedirs|"
+                             r"replace|rename)\(|shutil\.(rmtree|move)\(|"
+                             r"\.unlink\(")
+            allowed = {("cli.py", "rmtree"): 1, ("cli.py", "remove"): 1,
+                       ("rowstore.py", "replace"): 2,
+                       ("tags.py", "replace"): 1,
+                       ("plan.py", "rename"): 1,
+                       ("guard.py", "rename"): 2,
+                       ("guard.py", "remove"): 1}
+            found = {}
+            for fn in sorted(os.listdir(PKG)):
+                if not fn.endswith(".py"):
+                    continue
+                with open(os.path.join(PKG, fn), encoding="utf-8") as fh:
+                    for line in fh:
+                        code = line.split("#", 1)[0]
+                        for m in pat.finditer(code):
+                            name = m.group(1) or m.group(2) or "unlink"
+                            found[(fn, name)] = found.get((fn, name), 0) + 1
+            extra = {k: v for k, v in found.items()
+                     if v > allowed.get(k, 0)}
+            return not extra, "outside the allow-list: %s" % extra
+        record("M6", "no delete, rename or replace outside the allow-list",
+               m6_no_deletes)
+
+        def m6_marker():
+            sys.path.insert(0, PKG)
+            import volumes as V
+            share = os.path.join(m6dir, "share")
+            os.makedirs(share, exist_ok=True)
+            sub_ = os.path.join(share, "Music")
+            os.makedirs(sub_, exist_ok=True)
+            bk = os.path.join(m6dir, "bkshare")
+            os.makedirs(bk, exist_ok=True)
+            cfg_bk = os.path.join(m6dir, "bk.json")
+            with open(cfg_bk, "w") as fh:
+                json.dump({"volumes": [{"id": "vol-test-BK", "alias": "bk",
+                                        "role": "backup",
+                                        "replica_of": "nas",
+                                        "last_mount": os.path.join(
+                                            m6dir, "last-seen-elsewhere")}]},
+                          fh)
+            mp = m6_map({share: {"remote": True},
+                         bk: {"remote": True, "volume_id": "vol-test-BK"}})
+            r0, t0 = run_py(GUARD, ["mark", share], mp)
+            dry = os.listdir(share) == ["Music"]
+            r1, t1 = run_py(GUARD, ["mark", share, "--execute"], mp)
+            got, err = V.read_marker(share)
+            r2, t2 = run_py(GUARD, ["mark", share, "--execute"], mp)
+            r3, t3 = run_py(GUARD, ["mark", drive["A"], "--execute"], mp)
+            r4, t4 = run_py(GUARD, ["mark", sub_, "--execute"], mp)
+            r5, t5 = run_py(GUARD, ["mark", bk, "--execute", "--config",
+                                    cfg_bk], mp)
+            left = [f for f in tree_files(share, skip_own=False)
+                    if f.endswith(".cdpart")]
+            ok = (r0 == 0 and dry and "would write" in t0 and r1 == 0
+                  and got and got.startswith("vol-mark-") and got in t1
+                  and r2 != 0 and "never replaced" in t2
+                  and r3 != 0 and "local drive" in t3
+                  and r4 != 0 and "root" in t4
+                  and r5 != 0 and "backup" in t5
+                  and not os.path.exists(os.path.join(bk, ".cratedigger"))
+                  and not os.path.exists(os.path.join(drive["A"],
+                                                      ".cratedigger"))
+                  and not left)
+            return ok, "marker %s (%s); exits %s %s %s %s %s %s" % (
+                got, err, r0, r1, r2, r3, r4, r5)
+        record("M6", "marker: a share is marked once; drives and backups "
+               "never", m6_marker)
+
+        def m6_dry_run():
+            p = m6_project()
+            rc, text = copy_run()
+            return (p["planned"][0] == 0 and p["sheets"]["plan"]["executable"]
+                    and rc == 0 and "dry run" in text
+                    and os.listdir(nas6) == [],
+                    "plan rc %s; copy rc %s; nas holds %s; %s" % (
+                        p["planned"][0], rc, os.listdir(nas6),
+                        text.strip()[-120:]))
+        record("M6", "a dry run writes nothing, not even .cratedigger",
+               m6_dry_run)
+
+        def m6_stale_layout():
+            m6_project()
+            other = m6_config("m6-layout.json",
+                              layout="{album_artist}/{album}/"
+                                     "{original_file}")
+            rc, text = copy_run(["--execute"], cfg=other)
+            return (rc != 0 and "layout" in text and os.listdir(nas6) == [],
+                    "rc %s: %s" % (rc, text.strip()[-120:]))
+        record("M6", "a changed layout makes the plan stale: refused",
+               m6_stale_layout)
+
+        def m6_stale_inputs():
+            # a changed catalogue, census or plan sheet: refused, nothing
+            # written
+            p = m6_project()
+            got = {}
+            for name, path in (
+                    ("catalogue", os.path.join(p["out"], "library.json")),
+                    ("census", os.path.join(p["out"], "volumes", vid["B"],
+                                            "census.jsonl")),
+                    ("copies.csv", os.path.join(p["folder"],
+                                                "copies.csv"))):
+                saved = open(path, "rb").read()
+                with open(path, "ab") as fh:
+                    fh.write(b"\n")
+                try:
+                    got[name] = copy_run(["--execute"])
+                finally:
+                    with open(path, "wb") as fh:
+                        fh.write(saved)
+            ok = (got["catalogue"][0] != 0 and "has changed" in
+                  got["catalogue"][1] and got["census"][0] != 0
+                  and "census.jsonl has changed" in got["census"][1]
+                  and got["copies.csv"][0] != 0
+                  and "does not match" in got["copies.csv"][1]
+                  and os.listdir(nas6) == [])
+            return ok, "; ".join("%s rc %s" % (k, v[0])
+                                 for k, v in got.items())
+        record("M6", "a changed input or plan sheet: refused", m6_stale_inputs)
+
+        def m6_record_first():
+            sys.path.insert(0, PKG)
+            import plan as P
+            m6_project()
+            for k in "AB":
+                messy.set_readonly(drive[k])
+            rc, text = copy_run(["--execute"],
+                                env={"CRATEDIGGER_TEST_COPY_CRASH":
+                                     "record"})
+            rec = os.path.join(nas6, ".cratedigger", "records", "c1")
+            music = tree_files(nas6)
+            probs = P.verify_run(rec) if os.path.isdir(rec) else ["missing"]
+            return (rc == 9 and not probs and music == {},
+                    "rc %s; record %s; music %s" % (rc, probs or "verified",
+                                                    sorted(music)[:3]))
+        record("M6", "the record is on the NAS before any music",
+               m6_record_first)
+
+        def m6_killed():
+            p = m6_project()
+            rows = p["sheets"]["copies"]
+            want = {r["dest_path"]: r["sha256"] for r in rows}
+            # a different file already where the plan puts one
+            m6["clash"] = clash = rows[-1]["dest_path"]
+            cpath = os.path.join(nas6, *clash.split("/"))
+            os.makedirs(os.path.dirname(cpath), exist_ok=True)
+            with open(cpath, "wb") as fh:
+                fh.write(b"not the planned file")
+            rc, text = copy_run(["--execute"],
+                                env={"CRATEDIGGER_TEST_COPY_CRASH": "mid:3"})
+            files = tree_files(nas6)
+            parts = [f for f in files if f.endswith(".cdpart")]
+            wrong = [f for f in files if not f.endswith(".cdpart")
+                     and f != clash and sha256(files[f]) != want.get(f)]
+            whole = [f for f in files if f in want and f != clash]
+            return (rc == 9 and len(parts) == 1 and not wrong
+                    and len(whole) == 3,
+                    "rc %s; %d whole, partial %s, wrong %s" % (
+                        rc, len(whole), parts, wrong))
+        record("M6", "a copy killed midway leaves only a .cdpart",
+               m6_killed)
+
+        def m6_placed_crash():
+            m6_project()
+            before, _ = ledger_of(nas6)
+            rc, text = copy_run(["--execute"],
+                                env={"CRATEDIGGER_TEST_COPY_CRASH":
+                                     "placed:2"})
+            after, _ = ledger_of(nas6)
+            files = tree_files(nas6)
+            unledgered = [f for f in files if f not in after
+                          and f != m6["clash"]]
+            m6["unledgered"] = unledgered
+            return (rc == 9 and len(unledgered) == 1
+                    and not any(f.endswith(".cdpart") for f in files),
+                    "rc %s; placed but not in the ledger: %s" % (
+                        rc, unledgered))
+        record("M6", "a crash after placing, before the ledger row",
+               m6_placed_crash)
+
+        def m6_resume():
+            p = m6_project()
+            rc, text = copy_run(["--execute"])
+            rows = p["sheets"]["copies"]
+            files = tree_files(nas6)
+            last, n = ledger_of(nas6)
+            clash = m6["clash"]
+            kept = open(os.path.join(nas6, *clash.split("/")),
+                        "rb").read() == b"not the planned file"
+            good = [r for r in rows if r["dest_path"] != clash
+                    and r["dest_path"] in files
+                    and sha256(files[r["dest_path"]]) == r["sha256"]
+                    and last.get(r["dest_path"], {}).get("sha256")
+                    == r["sha256"]]
+            return (rc == 1 and kept and "refused" in text
+                    and len(good) == len(rows) - 1
+                    and not any(f.endswith(".cdpart") for f in files)
+                    and m6["unledgered"][0] in last
+                    and "already there 1" in text,
+                    "rc %s; %d of %d good; different file kept %s; %s" % (
+                        rc, len(good), len(rows) - 1, kept,
+                        text.strip()[-200:]))
+        record("M6", "resume: finishes, refuses the different file",
+               m6_resume)
+
+        def m6_backup_later():
+            # the owner moves the different file aside; the backup is
+            # registered after planning, and the copy still finishes
+            p = m6_project()
+            clash = os.path.join(nas6, *m6["clash"].split("/"))
+            os.rename(clash, os.path.join(m6dir, "moved-aside"))
+            cfg = m6_config("m6-backup.json", backup=True)
+            m6["cfg_b"] = cfg
+            rc, text = copy_run(["--execute"], cfg=cfg)
+            last, n = ledger_of(nas6)
+            rows = p["sheets"]["copies"]
+            ok_rows = all(last.get(r["dest_path"], {}).get("sha256")
+                          == r["sha256"] for r in rows)
+            rc2, again = copy_run(["--execute"], cfg=cfg)
+            return (rc == 0 and ok_rows and rc2 == 0
+                    and "0 to do" in again and n == len(rows),
+                    "rc %s, again %s; ledger rows %d of %d; %s" % (
+                        rc, rc2, n, len(rows), text.strip()[-100:]))
+        record("M6", "a backup registered later; a finished copy is a "
+               "no-op", m6_backup_later)
+
+        def m6_case16():
+            m6_project()
+            for k in "AB":
+                messy.clear_readonly(drive[k])
+            after = {k: snapshot(drive[k]) for k in "AB"}
+            return (after == m4["before"] and "cfg_b" in m6,
+                    "changed: %s" % [k for k in "AB"
+                                     if after[k] != m4["before"][k]])
         record("M6", "case 16: a full copy never writes to a source",
-               lambda: needs("copier.py", "M6"))
+               m6_case16)
+
+        def m6_record_places():
+            sys.path.insert(0, PKG)
+            import plan as P
+            p = m6_project()
+            mine = open(os.path.join(p["folder"], "SHA256SUMS.txt"),
+                        "rb").read()
+            places = [os.path.join(nas6, ".cratedigger", "records", "c1"),
+                      os.path.join(recs6, "c1")]
+            ok = all(not P.verify_run(x) and open(os.path.join(
+                x, "SHA256SUMS.txt"), "rb").read() == mine for x in places)
+            # with the only other copy damaged, nothing more is copied
+            victim = os.path.join(recs6, "c1", "copies.csv")
+            saved = open(victim, "rb").read()
+            with open(victim, "ab") as fh:
+                fh.write(b"x")
+            try:
+                rc, text = copy_run(["--execute"], cfg=m6.get("cfg_b"))
+            finally:
+                os.chmod(victim, 0o644)
+                with open(victim, "wb") as fh:
+                    fh.write(saved)
+            return (ok and rc != 0 and "not intact" in text,
+                    "copies identical %s; damaged other copy: rc %s, %s" % (
+                        ok, rc, text.strip()[-90:]))
+        record("M6", "the record is on the NAS and the record drive; "
+               "needed intact", m6_record_places)
+
+        # ---- faults, tried on a second destination with its own plan
+        alt = {}
+
+        def alt_plan():
+            if not alt:
+                p = m6_project()
+                os.makedirs(nas7, exist_ok=True)
+                cfg = json.load(open(m6["cfg"], encoding="utf-8"))
+                cfg["volumes"][2] = {"id": "vol-test-N7", "alias": "nas7",
+                                     "role": "primary", "last_mount": nas7}
+                # a second record folder, on the destination itself
+                cfg["records"] = [recs6, os.path.join(nas7, ".cratedigger",
+                                                      "extra-records")]
+                path = os.path.join(p["out"], os.pardir, "m6-alt.json")
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh, indent=1)
+                rc, text = run_py(PLAN, ["--config", path, "--out",
+                                         p["out"], "--run-id", "c2"],
+                                  m6_map())
+                alt.update(cfg=path, planned=(rc, text), sheets=sheets(
+                    os.path.join(p["out"], "plan", "c2")))
+            return alt
+
+        def alt_copy(env=None):
+            a = alt_plan()
+            return run_py(COPIER, ["--config", a["cfg"], "--out", m6["out"],
+                                   "--plan", "c2", "--execute"], m6_map(),
+                          env_extra=env)
+
+        def m6_dest_record_not_enough():
+            a = alt_plan()
+            victim = os.path.join(recs6, "c2", "copies.csv")
+            saved = open(victim, "rb").read()
+            with open(victim, "ab") as fh:
+                fh.write(b"x")
+            try:
+                rc, text = alt_copy()
+            finally:
+                with open(victim, "wb") as fh:
+                    fh.write(saved)
+            music = tree_files(nas7)
+            return (a["planned"][0] == 0 and rc != 0 and "not intact" in text
+                    and music == {}, "plan rc %s; copy rc %s; %s" % (
+                        a["planned"][0], rc, text.strip()[-100:]))
+        record("M6", "a record copy on the destination itself doesn't count",
+               m6_dest_record_not_enough)
+
+        def m6_bad_write_and_read():
+            a = alt_plan()
+            rows = a["sheets"]["copies"]
+            first = rows[0]["dest_path"]
+            rc1, t1 = alt_copy({"CRATEDIGGER_TEST_COPY_CRASH": "writeflip:0"})
+            gone1 = not os.path.exists(os.path.join(nas7, *first.split("/")))
+            rc2, t2 = alt_copy({"CRATEDIGGER_TEST_COPY_CRASH": "readflip:0"})
+            gone2 = not os.path.exists(os.path.join(nas7, *first.split("/")))
+            rc3, t3 = alt_copy()
+            files = tree_files(nas7)
+            good = all(r["dest_path"] in files and sha256(
+                files[r["dest_path"]]) == r["sha256"] for r in rows)
+            return (rc1 == 1 and "read back differently" in t1 and gone1
+                    and rc2 == 1 and "does not match the plan" in t2 and gone2
+                    and rc3 == 0 and good
+                    and not any(f.endswith(".cdpart") for f in files),
+                    "bad write rc %s, bad read rc %s, then rc %s; all good %s"
+                    % (rc1, rc2, rc3, good))
+        record("M6", "a bad write or a changed source never gets a name",
+               m6_bad_write_and_read)
+
+        def m6_leftover_beside_done():
+            # a crash between linking the copy into place and removing its
+            # temporary name leaves a .cdpart beside a finished file
+            a = alt_plan()
+            done = os.path.join(nas7, *a["sheets"]["copies"][0][
+                "dest_path"].split("/"))
+            with open(done + ".cdpart", "wb") as fh:
+                fh.write(open(done, "rb").read())
+            rc, text = alt_copy()
+            return (rc == 0 and "removed 1 temporary" in text
+                    and not os.path.exists(done + ".cdpart")
+                    and os.path.exists(done),
+                    "rc %s: %s" % (rc, text.strip()[-100:]))
+        record("M6", "a .cdpart beside a finished file is cleared",
+               m6_leftover_beside_done)
+
+        def m6_one_at_a_time():
+            sys.path.insert(0, PKG)
+            import copier as C
+            alt_plan()
+            held = C.hold_lock(m6["out"], "vol-test-N7")
+            try:
+                rc, text = alt_copy()
+            finally:
+                held.close()
+            rc2, text2 = alt_copy()
+            return (rc != 0 and "another copy" in text and rc2 == 0,
+                    "while locked rc %s; after rc %s" % (rc, rc2))
+        record("M6", "a second copy to the same NAS is refused while one "
+               "runs", m6_one_at_a_time)
+
+        def m6_check_repair():
+            # plan --check reads a repair plan as one, not as a copy plan
+            p = m6_project()
+            reps = sorted((os.path.getmtime(os.path.join(
+                p["out"], "plan", d)), d) for d in os.listdir(
+                    os.path.join(p["out"], "plan"))
+                if d.startswith("repair-nas-"))
+            done = [run_py(PLAN, ["--check", os.path.join(p["out"], "plan",
+                                                          d)], m6_map())
+                    for _, d in reps]
+            return (len(done) >= 2 and all("a repair plan" in t for _, t in
+                                           done)
+                    and any(rc == 0 for rc, _ in done)
+                    and any(rc != 0 and "still in place" in t
+                            for rc, t in done),
+                    "; ".join("rc %s" % rc for rc, _ in done))
+
+        def verify_run6(alias, extra=()):
+            p = m6_project()
+            return run_py(VERIFY, ["--config", m6.get("cfg_b", p["cfg"]),
+                                   "--out", p["out"], "--volume", alias]
+                          + list(extra), m6_map())
+
+        def retire_run(alias="tower", cfg=None):
+            p = m6_project()
+            return run_py(RETIRE, ["--config",
+                                   cfg or m6.get("cfg_b", p["cfg"]),
+                                   "--out", p["out"], "--volume", alias],
+                          m6_map())
+
+        def m6_retire_unverified():
+            rc, text = retire_run()
+            # a report dated before the copy, saying every file is ok on the
+            # NAS and the backup, must not count
+            last, _ = ledger_of(nas6)
+            vdir = os.path.join(m6["out"], "verify")
+            os.makedirs(vdir, exist_ok=True)
+            fakes = []
+            for v in ("vol-test-N6", "vol-test-U6"):
+                f = os.path.join(vdir, "%s-19700101-000001.json" % v)
+                with open(f, "w", encoding="utf-8") as fh:
+                    json.dump({"format": "cratedigger-verify/1",
+                               "volume_id": v, "mode": "full",
+                               "started_ts": 1.0,
+                               "results": {k: {"status": "ok"}
+                                           for k in last}}, fh)
+                fakes.append(f)
+            try:
+                rc2, text2 = retire_run()
+            finally:
+                for f in fakes:
+                    os.remove(f)
+            return (rc == 1 and "no." in text and "not verified on nas"
+                    in text and rc2 == 1 and "since it was copied" in text2,
+                    "rc %s, with an old report rc %s: %s" % (
+                        rc, rc2, text.strip()[-120:]))
+        record("M6", "retire-check: no before anything is verified",
+               m6_retire_unverified)
+
+        def m6_verify_nas():
+            rc, text = verify_run6("nas")
+            last, _ = ledger_of(nas6)
+            reps = sorted(os.listdir(os.path.join(m6["out"], "verify")))
+            rep = json.load(open(os.path.join(m6["out"], "verify",
+                                              reps[-1]), encoding="utf-8"))
+            oks = [k for k, v in rep["results"].items()
+                   if v["status"] == "ok"]
+            rc2, text2 = retire_run()
+            return (rc == 0 and len(oks) == len(last) and rep["mode"] ==
+                    "full" and rep["extra"] == [] and rc2 == 1
+                    and "not verified on nas-usb" in text2,
+                    "verify rc %s, %d of %d ok; retire rc %s: %s" % (
+                        rc, len(oks), len(last), rc2, text2.strip()[-120:]))
+        record("M6", "verify the NAS: every ledger file ok; backup still "
+               "owed", m6_verify_nas)
+
+        def m6_verify_extras():
+            stray = os.path.join(nas6, "Fixture Artist", "stray.txt")
+            with open(stray, "w") as fh:
+                fh.write("not copied by cratedigger")
+            part = os.path.join(nas6, "left.flac.cdpart")
+            with open(part, "w") as fh:
+                fh.write("x")
+            try:
+                rc, text = verify_run6("nas", ["--quick"])
+            finally:
+                os.remove(stray)
+                os.remove(part)
+            return (rc == 0 and "not in the ledger: Fixture Artist/stray.txt"
+                    in text and "leftover temporary file" in text,
+                    "rc %s: %s" % (rc, text.strip()[-160:]))
+        record("M6", "verify lists files not in the ledger", m6_verify_extras)
+
+        def m6_quick_backup():
+            # the NAS's backup job, simulated: a copy of the share
+            if not os.path.exists(usb6):
+                shutil.copytree(nas6, usb6)
+            rc, text = verify_run6("nas-usb", ["--quick"])
+            rc2, text2 = retire_run()
+            return (rc == 0 and "against nas's ledger" in text
+                    and rc2 == 1 and "not verified on nas-usb" in text2,
+                    "quick rc %s; retire rc %s: %s" % (
+                        rc, rc2, text2.strip()[-100:]))
+        record("M6", "a quick verify of the backup never counts",
+               m6_quick_backup)
+
+        def m6_retire_yes():
+            rc, text = verify_run6("nas-usb")
+            rc2, text2 = retire_run()
+            sheet = [ln for ln in text2.splitlines()
+                     if ln.startswith("to-do sheet: ")]
+            todo = []
+            if sheet:
+                with open(sheet[0][13:], encoding="utf-8-sig",
+                          newline="") as fh:
+                    todo = list(csv.DictReader(fh))
+            statuses = {t["status"] for t in todo}
+            acc = os.path.join(m6["out"], "retire_acceptance.csv")
+            with open(acc, "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(todo[0]) if todo
+                                   else ["volume_id", "path", "reason"])
+                w.writeheader()
+                for t in todo:
+                    w.writerow(dict(t, reason="checked by hand: not wanted"))
+            rc3, text3 = retire_run()
+            return (rc == 0 and rc2 == 1 and todo
+                    and statuses == {"skipped"} and rc3 == 0
+                    and "yes" in text3,
+                    "backup rc %s; before acceptance rc %s %s; after rc %s:"
+                    " %s" % (rc, rc2, sorted(statuses), rc3,
+                             text3.strip()[-120:]))
+        record("M6", "retire-check: yes once both are verified and skips "
+               "accepted", m6_retire_yes)
+
+        def m6_retire_strict():
+            rc1, t1 = retire_run(cfg=m6["cfg"])          # no backup in it
+            lpath = os.path.join(nas6, ".cratedigger", "ledger.csv")
+            last, _ = ledger_of(nas6)
+            row = next(r for r in last.values()
+                       if r["source_volume_id"] == vid["B"])
+            cols = list(row)
+
+            def append(r):
+                with open(lpath, "a", encoding="utf-8", newline="") as fh:
+                    csv.DictWriter(fh, fieldnames=cols,
+                                   lineterminator="\r\n").writerow(r)
+            append(dict(row, sha256="0" * 64))
+            rc2, t2 = retire_run()
+            append(row)
+            rc3, t3 = retire_run()
+            return (rc1 == 1 and "no backup of nas" in t1 and rc2 == 1
+                    and "not copied to nas" in t2 and rc3 == 0,
+                    "no backup rc %s; other checksum rc %s; restored rc %s"
+                    % (rc1, rc2, rc3))
+        record("M6", "retire-check: no without a backup, or when the ledger "
+               "differs", m6_retire_strict)
+
+        def m6_drive_changed():
+            extra = os.path.join(drive["B"], "Music", "added later.flac")
+            shutil.copyfile(files("1")[0], extra)
+            try:
+                rc, text = retire_run()
+            finally:
+                os.remove(extra)
+            rc2, text2 = retire_run()
+            return (rc == 1 and "not in the census" in text and rc2 == 0,
+                    "with a new file rc %s; without rc %s: %s" % (
+                        rc, rc2, text.strip()[-120:]))
+        record("M6", "retire-check: no when the drive changed since the "
+               "census", m6_drive_changed)
+
+        def m6_case17():
+            p = m6_project()
+            last, _ = ledger_of(nas6)
+            pick = next(r for k, r in sorted(last.items())
+                        if r["source_volume_id"] == vid["B"]
+                        and k.endswith(".flac")
+                        and r["audio_md5_exact"] == "yes")
+            m6["victim"] = pick["path"]
+            full = os.path.join(nas6, *pick["path"].split("/"))
+            messy.corrupt(full)
+            rc, text = verify_run6("nas")
+            plans = sorted(d for d in os.listdir(os.path.join(p["out"],
+                                                              "plan"))
+                           if d.startswith("repair-nas-"))
+            rep = sheets(os.path.join(p["out"], "plan", plans[-1])) \
+                if plans else {}
+            row = next((f for f in rep.get("files", [])
+                        if f["path"] == pick["path"]), {})
+            rc2, text2 = retire_run()
+            return (rc == 1 and "damaged" in text and row.get("status") ==
+                    "damaged" and row.get("source_volume_id") == "vol-test-U6"
+                    and "nas-usb: matches" in row.get("candidates", "")
+                    and rep["plan"]["executable"] is False
+                    and any("still in place" in b for b in
+                            rep["plan"]["not_executable_because"])
+                    and rc2 == 1 and "damaged on nas" in text2,
+                    "verify rc %s; repair row %s; retire rc %s" % (
+                        rc, {k: row.get(k) for k in ("status",
+                                                     "source_volume_id",
+                                                     "candidates")}, rc2))
         record("M6", "case 17: verify reports the corrupted copy",
-               lambda: needs("verify.py", "M6"))
+               m6_case17)
+
+        def m6_repair():
+            # the owner moves the damaged file out; verify lists it missing,
+            # and the repair plan restores it from the backup
+            p = m6_project()
+            full = os.path.join(nas6, *m6["victim"].split("/"))
+            os.rename(full, os.path.join(m6dir, "damaged-aside.flac"))
+            on_usb = os.path.join(usb6, *m6["victim"].split("/"))
+            messy.corrupt(on_usb, offset=200)
+            rc, text = verify_run6("nas")
+            recent = sorted((os.path.getmtime(os.path.join(
+                p["out"], "plan", d)), d) for d in os.listdir(
+                    os.path.join(p["out"], "plan"))
+                if d.startswith("repair-nas-"))[-1][1]
+            rrow = next((f for f in sheets(os.path.join(
+                p["out"], "plan", recent)).get("files", [])
+                if f["path"] == m6["victim"]), {})
+            plans = sorted((os.path.getmtime(os.path.join(
+                p["out"], "plan", d)), d) for d in os.listdir(
+                    os.path.join(p["out"], "plan"))
+                if d.startswith("repair-nas-"))
+            rid = plans[-1][1]
+            rc2, text2 = run_py(COPIER, ["--config", m6["cfg_b"], "--out",
+                                         p["out"], "--plan", rid,
+                                         "--execute"], m6_map())
+            back = os.path.exists(full) and \
+                sha256(full) == ledger_of(nas6)[0][m6["victim"]]["sha256"]
+            rc3, _ = verify_run6("nas")
+            shutil.copy2(full, on_usb)         # the NAS's backup job
+            rc6, _ = verify_run6("nas-usb")
+            rc4, text4 = retire_run()
+            return (rc == 1 and "missing" in text and rc2 == 0 and back
+                    and rrow.get("source_volume_id") == vid["B"]
+                    and "nas-usb: differs" in rrow.get("candidates", "")
+                    and rc3 == 0 and rc6 == 0 and rc4 == 0,
+                    "verify rc %s; repair copy rc %s, restored %s; verify "
+                    "rc %s; retire rc %s: %s" % (rc, rc2, back, rc3, rc4,
+                                                 (text2 if rc2 else
+                                                  text4).strip()[-160:]))
+        record("M6", "a missing file is repaired from the backup",
+               m6_repair)
+        record("M6", "plan --check reads a repair plan as one",
+               m6_check_repair)
+
+        def m6_tags_changed():
+            sys.path.insert(0, PKG)
+            import verify as Vf
+            last, _ = ledger_of(nas6)
+            rel = m6["victim"]
+            full = os.path.join(nas6, *rel.split("/"))
+            retag = os.path.join(m6dir, "retag.flac")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", full,
+                            "-map", "0", "-c", "copy", "-metadata",
+                            "comment=retagged", retag], check=True)
+            want = last[rel]
+            tags = Vf.check_file(retag, rel, want, "vol-test-N6", False)
+            lossy = dict(want, sha256="0" * 64, audio_md5="0" * 32)
+            lossy_other = Vf.check_file(retag, rel, dict(
+                lossy, audio_md5_exact="no", ffmpeg="ffmpeg 0.1"),
+                "vol-test-N6", False)
+            exact = Vf.check_file(retag, rel, dict(
+                lossy, ffmpeg="ffmpeg 0.1"), "vol-test-N6", False)
+            os.remove(retag)
+            return (tags["status"] == "tags changed"
+                    and lossy_other["status"] == "changed, can't tell"
+                    and exact["status"] == "damaged",
+                    "%s / %s / %s" % (tags["status"], lossy_other["status"],
+                                      exact["status"]))
+        record("M6", "tags-only changes and lossy decodes told from damage",
+               m6_tags_changed)
     finally:
         for d in ("fixture", "again", "ro", "remount", "driveC"):
             path = os.path.join(tmp, d)

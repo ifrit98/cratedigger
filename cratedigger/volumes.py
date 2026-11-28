@@ -4,10 +4,9 @@
     python volumes.py where VOLUME_ID     where that volume is mounted now
 
 Read-only. Nothing here writes to any volume. The marker file that names a
-network share (`.cratedigger/volume.json` at its root) is only ever read:
-creating one is a write to a copy volume, which waits for the write guard
-(M6) and the owner's approval of copy-volume writes. Source drives never get
-a marker.
+network share (`.cratedigger/volume.json` at its root) is only read here;
+guard.py writes one (`cratedigger volumes mark`), on a share that is not a
+source, backup or scratch volume. Source drives never get a marker.
 
 A volume ID is `vol-<filesystem>-<serial>`, from the filesystem's own serial
 number or UUID, never from a drive letter or mount path, which change every

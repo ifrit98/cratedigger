@@ -60,6 +60,26 @@ restore record. It is also written to every folder under `records` in
 | `plan.json` | the inputs and their SHA-256, counts, bytes against the destination's free space, the record folders, and `executable` with `not_executable_because` |
 | `SHA256SUMS.txt` | the SHA-256 of each of the above; `sha256sum -c SHA256SUMS.txt` checks a copy without cratedigger |
 
+A repair plan (`plan/repair-<alias>-<time>/`, written by `verify`) has the
+same files. Its `files.csv` lists each missing or damaged file, the copies
+tried and which one still matches.
+
+| file | |
+|---|---|
+| `verify/<volume_id>-<time>.json` | one verify run: its mode (`full`, `sample` or `quick`), the ledger it used, each file's result, and files not in the ledger |
+| `retire/<alias>-<time>.csv` | what keeps a drive from being retired, one row per file; fill in `reason` for skipped files you accept |
+| `retire/<alias>-<time>-restores-as-keeper.csv` | the drive's retagged or lossy duplicates (rungs 2 and 3): each restores as its keeper, not byte for byte |
+| `retire_acceptance.csv` | yours: the skipped files you accept leaving behind (`volume_id`, `path`, `reason`, optionally `sha256`) |
+| `logs/copy-<run>-<time>.jsonl` | one copy run, a line per file: copied, already there, refused or error, with why |
+
+On the NAS, in `.cratedigger/` at its root:
+
+| file | |
+|---|---|
+| `volume.json` | the marker naming the share (`volumes mark`) |
+| `records/<run-id>/` | the restore record of each plan copied to it |
+| `ledger.csv` | every file copied there: path, size, SHA-256, audio checksum, the run, its source and when. Append-only; the last row for a path counts |
+
 Field-by-field detail is in [coltrane.md](coltrane.md) and
 [toolkit.md](toolkit.md).
 
