@@ -24,6 +24,7 @@ from collections import Counter, defaultdict
 import census
 import credits
 import identity
+import volumes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RAW = os.path.join(HERE, "raw_probe.jsonl")
@@ -815,6 +816,10 @@ def parse_args():
     ap.add_argument("--identity-config", default=None, metavar="JSON",
                     help="settings for the duplicate ladder: prefer_volumes, "
                          "quality_thresholds and identity.DEFAULTS' keys")
+    ap.add_argument("--leave-out", default=None, metavar="JSON",
+                    help="{volume_id: [paths]}: files left out of the "
+                         "catalogue, and so of duplicate finding and the "
+                         "plan (leave_out in cratedigger.json)")
     ap.add_argument("--collection", action="append", default=None,
                     metavar="NAME[=RATING]",
                     help="top-level folder to treat as a curated set, "
@@ -838,6 +843,17 @@ def main():
 
     os.makedirs(OUTDIR, exist_ok=True)
     audio, containers, sidecars, vols = load(raws, MUSIC_ROOT)
+    left = {vid: sorted(set(ps)) for vid, ps in
+            json.loads(args.leave_out or "{}").items() if ps}
+    if left:
+        kept = []
+        for rows in (audio, containers, sidecars):
+            n = len(rows)
+            rows[:] = [r for r in rows if not volumes.left_out(
+                r["path"], left.get(r["_vol"]))]
+            kept.append(n - len(rows))
+        print("left out (leave_out in cratedigger.json): %d audio, %d "
+              "containers, %d sidecars" % tuple(kept))
 
     # ---- sidecars indexed by (volume, folder), for release provenance
     side_by_dir = defaultdict(list)
@@ -1296,6 +1312,7 @@ def main():
         "duplicate_candidates": dupes,
         "volumes": vol_list,
         "files": {vid: census_summary(vols[vid][1]) for vid in sorted(vols)},
+        "left_out": left,
     }
     if ident:
         manifest["identity"] = ident

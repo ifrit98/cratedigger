@@ -3457,6 +3457,11 @@ def main():
                  artist="Bj\u00f6rn Testsson", album="Loud Album",
                  title="Roar", track="1")
             song("Odds/Untagged/01 Thing.flac", 907, title="Thing")
+            # left out; it sorts first, so it would be the keeper
+            song("Memos/memo.flac", 908, title="Memo")
+            os.makedirs(os.path.join(lib, "Tapes"))
+            shutil.copyfile(os.path.join(lib, "Memos", "memo.flac"),
+                            os.path.join(lib, "Tapes", "memo.flac"))
             song("Hi Res Testers/High Album/01 Air.flac", 905, rate=192000,
                  artist="Hi Res Testers", album="High Album", title="Air",
                  track="1")
@@ -3501,12 +3506,14 @@ def main():
                            os.path.join(vd, "hashes.jsonl"), "--out",
                            os.path.join(vd, "quality.jsonl")]),
                 (BUILD, ["--raw", os.path.join(vd, "raw_probe.jsonl"),
-                         "--out", sfout]),
+                         "--out", sfout, "--leave-out",
+                         json.dumps({sf_vid: ["Library/Memos"]})]),
             ]
             sf["steps"] = [run_py(sc, ar, sf_map) for sc, ar in steps]
             cfg = {"mode": "library", "output": "output", "records": [sfrec],
                    "volumes": [
-                       {"id": sf_vid, "alias": "stick", "role": "source"},
+                       {"id": sf_vid, "alias": "stick", "role": "source",
+                        "leave_out": ["Library/Memos"]},
                        {"id": "vol-test-SN", "alias": "nas",
                         "role": "primary", "last_mount": sfnas}]}
             sf["cfg"] = os.path.join(sfproj, "cratedigger.json")
@@ -3631,6 +3638,65 @@ def main():
         record("SF", "_Unsorted keeps the path below the folder the census "
                "listed", sf_unsorted_below_folder)
 
+        def sf_leave_out():
+            rc, text, sh = sf_plan("sf1")
+            memo, tape = sf_row(sh, "Memos/memo.flac"), \
+                sf_row(sh, "Tapes/memo.flac")
+            with open(os.path.join(sfout, "library.json"),
+                      encoding="utf-8") as fh:
+                man = json.load(fh)
+            in_cat = [t["path"] for r in man["releases"] for t in r["tracks"]
+                      if t["path"].startswith("Library/Memos/")]
+            with open(os.path.join(sfout, "plan", "sf1", "plan.json"),
+                      encoding="utf-8") as fh:
+                pj = json.load(fh)
+            sys.path.insert(0, PKG)
+            import volumes as Vo
+            nfc = Vo.left_out("Re\u0301cits/x.flac", ["R\u00e9cits"])
+            return (rc == 0 and memo.get("status") == "skipped"
+                    and "left out" in memo.get("reason", "")
+                    and tape.get("status") == "copy" and not in_cat
+                    and man.get("left_out") == {sf_vid: ["Library/Memos"]}
+                    and pj.get("left_out") == {sf_vid: ["Library/Memos"]}
+                    and nfc,
+                    "rc %s; memo %s (%s); its copy elsewhere %s; in the "
+                    "catalogue %s; recorded %s / %s; NFC %s" % (
+                        rc, memo.get("status"), memo.get("reason"),
+                        tape.get("status"), in_cat, man.get("left_out"),
+                        pj.get("left_out"), nfc))
+        record("SF", "a left-out folder is skipped, and its copy elsewhere "
+               "is still copied", sf_leave_out)
+
+        def sf_leave_out_refusals():
+            t = sf_tree()
+            with open(t["cfg"], encoding="utf-8") as fh:
+                base = json.load(fh)
+            got = {}
+            for name, paths in (("removed", None),
+                                ("added", ["Library/Memos", "Library/Odds"]),
+                                ("typo", ["Library/memos"])):
+                c = json.loads(json.dumps(base))
+                if paths is None:
+                    c["volumes"][0].pop("leave_out")
+                else:
+                    c["volumes"][0]["leave_out"] = paths
+                cp = os.path.join(sfproj, "cfg-%s.json" % name)
+                with open(cp, "w", encoding="utf-8") as fh:
+                    json.dump(c, fh)
+                rc, text = run_py(PLAN, ["--config", cp, "--out", sfout,
+                                         "--run-id", "sfx-" + name], sf_map)
+                got[name] = (rc, text.strip().splitlines()[-1][:90]
+                             if text.strip() else "")
+            ok = (got["removed"][0] != 0 and "built leaving out" in
+                  got["removed"][1] and got["added"][0] != 0
+                  and "built leaving out" in got["added"][1]
+                  and got["typo"][0] != 0
+                  and "matches nothing" in got["typo"][1])
+            return ok, "%s" % got
+        record("SF", "the plan refuses a catalogue built with other "
+               "leave_out paths, and a path that matches nothing",
+               sf_leave_out_refusals)
+
         def sf_adoption():
             rc, text, sh = sf_plan("sf1")
             st = lambda rel: sf_row(sh, rel).get("status")  # noqa: E731
@@ -3745,6 +3811,28 @@ def main():
                 return p.returncode, p.stdout.decode("utf-8", "replace")
             r1, t1 = cd("census", "--volume", "stick", "--folder", lib)
             r2, t2 = cd("scan", "--volume", "stick")
+            l1 = cd("volumes", "leave-out", os.path.join(lib, "Memos"))
+            l2 = cd("volumes", "leave-out", os.path.join(lib, "Memos"))
+            l3 = cd("volumes", "leave-out", os.path.join(sfdir, "nowhere"))
+            l4 = cd("volumes", "leave-out", sfs)
+            with open(os.path.join(proj, "cratedigger.json")) as fh:
+                lo = json.load(fh)["volumes"][0].get("leave_out")
+            r3, t3 = cd("build")
+            with open(os.path.join(proj, "output", "library.json"),
+                      encoding="utf-8") as fh:
+                built = json.load(fh)
+            memo_cat = [t["path"] for r in built["releases"]
+                        for t in r["tracks"] if "/Memos/" in t["path"]]
+            leave = (l1[0] == 0 and l2[0] == 0 and "already" in l2[1]
+                     and l3[0] != 0 and l4[0] != 0
+                     and "can't be left out" in l4[1]
+                     and lo == ["Library/Memos"] and r3 == 0
+                     and built.get("left_out") == {sf_vid: ["Library/Memos"]}
+                     and not memo_cat)
+            leave_why = ("leave-out rc %s %s %s %s, saved %s, build rc %s, "
+                         "catalogue %s / %s" % (
+                             l1[0], l2[0], l3[0], l4[0], lo, r3,
+                             built.get("left_out"), memo_cat))
             vd = os.path.join(proj, "output", "volumes", sf_vid)
             listed = jsonl(os.path.join(vd, "census.jsonl"))
             probed = jsonl(os.path.join(vd, "raw_probe.jsonl"))
@@ -3753,12 +3841,13 @@ def main():
             out_p = [r["path"] for r in probed
                      if not r["path"].startswith("Library/")]
             return (r1 == 0 and r2 == 0 and listed and probed
-                    and not out_c and not out_p,
+                    and not out_c and not out_p and leave,
                     "census rc %s, scan rc %s; outside the folder: census "
-                    "%s, scan %s; %s" % (r1, r2, out_c[:2], out_p[:2],
-                                         (t1 + t2).strip()[-160:]))
-        record("SF", "census --folder, and scan keeps to that folder",
-               sf_cli_folder)
+                    "%s, scan %s; %s; %s" % (r1, r2, out_c[:2], out_p[:2],
+                                             leave_why,
+                                             (t1 + t2).strip()[-120:]))
+        record("SF", "census --folder, and scan keeps to that folder; "
+               "volumes leave-out, and build leaves it out", sf_cli_folder)
 
         def sf_spelled_on():
             sys.path.insert(0, PKG)

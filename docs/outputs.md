@@ -28,7 +28,7 @@ spreadsheet or a playlist instead.
 |---|---|
 | `coltrane.json` | the authoritative record: sessions, tunes, releases, tracks, with every facet and its provenance |
 | `raw_probe.jsonl` | one line per file, straight from `ffprobe`. **The expensive artifact** — keep it and every rebuild is seconds |
-| `library.json` | general mode's manifest, schema `faceted-music-library/2.0`: releases, tracks and works, plus `volumes` (one entry per drive merged) and `files` (each drive's census summary). Releases and tracks carry a `volume_id`; a single library folder is the volume `legacy`, whose IDs are unchanged from 1.0. When the drives have checksums it also has `identity`: recordings held by more than one file, release clusters with their keeper, its reason and each duplicate track, and review clusters (rungs 4 and 5); see [consolidate.md](consolidate.md) |
+| `library.json` | general mode's manifest, schema `faceted-music-library/2.0`: releases, tracks and works, plus `volumes` (one entry per drive merged) and `files` (each drive's census summary). Releases and tracks carry a `volume_id`; a single library folder is the volume `legacy`, whose IDs are unchanged from 1.0. When the drives have checksums it also has `identity`: recordings held by more than one file, release clusters with their keeper, its reason and each duplicate track, and review clusters (rungs 4 and 5); see [consolidate.md](consolidate.md). `left_out`: the paths `build` left out, by drive (`volumes leave-out`) |
 | `identity_conflicts.csv` | a decision sheet: where copies of one release disagree (title, genre, year, folder hints), each value with the copies that hold it. Written only with `identity` |
 
 ### Per drive (consolidation)
@@ -57,7 +57,7 @@ restore record. It is also written to every folder under `records` in
 | `files.csv` | every file the census found on every source drive, once: `status` is `copy`, `duplicate` or `skipped`, with the `reason`; its `sha256` and `audio_md5`; for a copy its `dest_path`, for a duplicate its keeper and the keeper's `keeper_dest_path` and `keeper_sha256` |
 | `copies.csv` | each file to place on the destination: source drive and path, `dest_path`, `sha256` and size, `placed_by` (which tags placed the album, or why it went to `_Unsorted`), and `renamed` with `rename_reason` for every change to a name |
 | `duplicates.csv` | each file not copied because its keeper is: the keeper, its destination, the rung and who confirmed it (`duplicates_decisions.csv`, or preselected) |
-| `plan.json` | the inputs and their SHA-256, counts, bytes against the destination's free space, the destination's top-level folders it matched artist spellings against, the record folders, and `executable` with `not_executable_because` |
+| `plan.json` | the inputs and their SHA-256, counts, bytes against the destination's free space, the destination's top-level folders it matched artist spellings against, the paths left out by drive, the record folders, and `executable` with `not_executable_because` |
 | `SHA256SUMS.txt` | the SHA-256 of each of the above; `sha256sum -c SHA256SUMS.txt` checks a copy without cratedigger |
 
 A repair plan (`plan/repair-<alias>-<time>/`, written by `verify`) has the

@@ -6,7 +6,10 @@
 Reads the merged catalogue (library.json), each source drive's census,
 probe and checksums (the files beside its raw_probe.jsonl), and
 duplicates_decisions.csv when there is one. Writes one run folder of sheets
-and nothing else: no drive is read or written.
+and nothing else: no drive is written, and none is read but for the names
+of the destination's top-level folders. Files under a drive's "leave_out"
+paths in cratedigger.json are skipped first; the catalogue must have been
+built with the same paths, or the plan refuses.
 
   volumes.csv     every registered drive
   files.csv       every file the census found on every source drive, once:
@@ -568,8 +571,25 @@ def build_plan(args):
         rows = read_jsonl(cen)
         if any(r.get("volume_id") not in (None, vid) for r in rows):
             sys.exit("refusing: %s is not a census of %s" % (cen, vid))
+        try:
+            left = volumes.leave_out_paths(v)
+        except ValueError as e:
+            sys.exit("refusing: %s" % e)
+        for q in left:
+            if not any(volumes.left_out(r["path"], [q]) for r in rows):
+                sys.exit("refusing: %s leaves out %s, which matches nothing "
+                         "in its census (case and accents count); check "
+                         "leave_out in cratedigger.json" % (alias[vid], q))
+        built = sorted((manifest.get("left_out") or {}).get(vid) or [])
+        if built != left:
+            sys.exit("refusing: the catalogue was built leaving out %s on "
+                     "%s, but cratedigger.json leaves out %s. Duplicates "
+                     "were found without that setting -- run: cratedigger "
+                     "build" % (", ".join(built) or "nothing", alias[vid],
+                                ", ".join(left) or "nothing"))
         hpath = os.path.join(vdir, "hashes.jsonl")
         data[vid] = {
+            "left_out": left,
             "scope": census_scope(vdir),
             "census": rows,
             "probe": rowstore.read_by_path(mv["probe"]),
@@ -648,6 +668,13 @@ def build_plan(args):
                    "kind": "folder" if r.get("dir") else r.get("kind"),
                    "size": r.get("size"), "mtime": r.get("mtime")}
             files.append(row)
+            if volumes.left_out(r["path"], data[vid]["left_out"]):
+                if not r.get("dir"):
+                    row["sha256"], row["audio_md5"] = sums(vid, r)
+                row["status"], row["reason"] = "skipped", (
+                    "left out by you (leave_out in cratedigger.json): it "
+                    "stays on this drive only")
+                continue
             if r.get("dir"):
                 row["status"] = "skipped"
                 row["reason"] = (
@@ -990,6 +1017,8 @@ def build_plan(args):
                         "free_bytes": free, "bytes_planned": planned,
                         "fits_with_5_percent_spare": fits},
         "sources": [v["id"] for v in sources],
+        "left_out": {vid: data[vid]["left_out"] for vid in data
+                     if data[vid]["left_out"]},
         "inputs": inputs,
         "counts": {"files": len(files), "copy": status_n["copy"],
                    "duplicate": status_n["duplicate"],

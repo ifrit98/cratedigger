@@ -24,6 +24,7 @@ cratedigger --help      # the commands below
 | `artists --create NAME` | create one, fetching id and life dates from MusicBrainz |
 | `volumes add PATH --alias NAME` | register a drive by its serial; see [consolidate.md](consolidate.md) |
 | `volumes list` / `volumes where NAME` | registered drives, and where each is mounted now |
+| `volumes leave-out PATH` | leave a file or folder on a source drive out of the catalogue and the plan, such as personal recordings; then `build` |
 
 ```bash
 cratedigger init --library "D:\Music" --artist "Bill Evans"

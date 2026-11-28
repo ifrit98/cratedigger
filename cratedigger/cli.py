@@ -449,6 +449,8 @@ def connected_volume(cfg, name):
 def cmd_volumes(args):
     if args.action == "add":
         return volumes_add(args)
+    if args.action == "leave-out":
+        return volumes_leave_out(args)
     if args.action == "mark":
         if not args.target:
             sys.exit(f"usage: {PROG} volumes mark SHARE_ROOT [--execute]")
@@ -478,6 +480,44 @@ def cmd_volumes(args):
               + (mount or "not connected")
               + (f"   replica of {v['replica_of']}"
                  if v.get("replica_of") else ""))
+        for p in v.get("leave_out") or []:
+            print(f"      leaves out {p}")
+
+
+def volumes_leave_out(args):
+    """Leave a file or folder on a registered source drive out of the
+    catalogue, duplicate finding and the plan. Writes cratedigger.json
+    only. The files stay on the drive, and retire-check still lists them."""
+    if not args.target:
+        sys.exit(f"usage: {PROG} volumes leave-out PATH")
+    cfg = load_config()
+    path = os.path.abspath(os.path.expanduser(args.target))
+    if not os.path.exists(path):
+        sys.exit(f"not found: {path}")
+    info = volumes.identify(path)
+    vid = info.get("volume_id")
+    v = next((x for x in cfg.get("volumes", []) if x.get("id") == vid),
+             None)
+    if not vid or not v:
+        sys.exit(f"refusing: {path} is not on a registered drive "
+                 f"({info.get('error') or vid})")
+    if v.get("role") != "source":
+        sys.exit(f"refusing: {v['alias']} is a {v.get('role')}, not a "
+                 "source; only what is copied from can be left out")
+    on = volumes.spelled_on(path, info.get("mount") or "")
+    rel = volumes.relative_to(on, info["mount"]) if on else None
+    if not rel:
+        sys.exit(f"refusing: {path} is not a file or folder on "
+                 f"{v['alias']} (the whole drive can't be left out)")
+    have = volumes.leave_out_paths(v)
+    new = volumes.leave_out_paths({"leave_out": [rel]})[0]
+    if new in have:
+        print(f"{v['alias']} already leaves out {new}")
+        return
+    v["leave_out"] = sorted(have + [new])
+    p = save_config(cfg, cfg.get("_path"))
+    print(f"{v['alias']} now leaves out {new}")
+    print(f"  wrote {p}. Next: {PROG} build, then {PROG} plan")
 
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
@@ -688,6 +728,13 @@ def cmd_build(args):
     if cfg.get("quality_thresholds"):
         idc["quality_thresholds"] = cfg["quality_thresholds"]
     argv += ["--identity-config", json.dumps(idc, sort_keys=True)]
+    try:
+        left = {v["id"]: volumes.leave_out_paths(v)
+                for v in cfg.get("volumes", [])
+                if v.get("role") == "source" and v.get("leave_out")}
+    except ValueError as e:
+        sys.exit("refusing: %s" % e)
+    argv += ["--leave-out", json.dumps(left, sort_keys=True)]
     if cfg.get("library"):
         argv += ["--root", cfg["library"]]
     run("build.py", argv, "deriving model")
@@ -1178,10 +1225,13 @@ def build_parser():
 
     p = sub.add_parser("volumes",
                        help="register drives; list them; find one")
-    p.add_argument("action", choices=["add", "list", "where", "mark"])
+    p.add_argument("action", choices=["add", "list", "where", "mark",
+                                       "leave-out"])
     p.add_argument("target", nargs="?",
                    help="add: a path on the drive; where: an alias or ID; "
-                        "mark: a network share's root")
+                        "mark: a network share's root; leave-out: a file "
+                        "or folder on a source drive to leave out of the "
+                        "catalogue and the plan")
     p.add_argument("--alias", help="add: a short name, e.g. old-laptop")
     p.add_argument("--role", choices=volumes.ROLES, default="source")
     p.add_argument("--replica-of", dest="replica_of", metavar="ALIAS",

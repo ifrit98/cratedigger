@@ -33,6 +33,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import unicodedata
 
 MARKER_DIR = ".cratedigger"
 MARKER_FILE = "volume.json"
@@ -243,6 +244,29 @@ def relative_to(path, mount):
 
 def inside(path, mount):
     return relative_to(path, mount) is not None
+
+
+def leave_out_paths(v):
+    """The paths a registered drive's entry leaves out ("leave_out" in
+    cratedigger.json): relative to the drive, / separated, NFC, sorted.
+    Raises ValueError for one that is empty or climbs out with '..'."""
+    out = set()
+    for p in v.get("leave_out") or []:
+        q = unicodedata.normalize("NFC", str(p)).replace("\\", "/")
+        q = q.strip("/")
+        if not q or ".." in q.split("/"):
+            raise ValueError("%s: leave_out %r is not a path on the drive"
+                             % (v.get("alias") or v.get("id"), p))
+        out.add(q)
+    return sorted(out)
+
+
+def left_out(path, paths):
+    """Whether drive-relative PATH is one of PATHS or below one."""
+    if not paths:
+        return False
+    p = unicodedata.normalize("NFC", path)
+    return any(p == q or p.startswith(q + "/") for q in paths)
 
 
 def _device(path):

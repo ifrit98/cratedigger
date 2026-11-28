@@ -190,6 +190,24 @@ there is one) into one `library.json`. A release is keyed on its drive as
 well as its folder, so the same folder name on two drives stays two
 releases until duplicate matching says otherwise.
 
+**Leaving files out.** Personal recordings, or anything else that
+shouldn't reach the music share, are left out by drive and path:
+
+```bash
+cratedigger volumes leave-out "~/Music/Voice Memos"
+cratedigger build
+```
+
+That writes `leave_out` on the drive's entry in `cratedigger.json` (paths
+relative to the drive) and nothing else. `build` then leaves those files
+out of the catalogue before duplicates are found, so no file elsewhere is
+marked a duplicate of one that is never copied. `plan` skips them as "left
+out by you", and refuses to run if the catalogue was built with a
+different `leave_out`, or if a path matches nothing in the census (case
+and accents count). The files stay on the drive, and retire-check still
+lists them: retiring the drive needs a row for each in
+`retire_acceptance.csv`.
+
 When the drives have checksums, the merge also decides which files are the
 same music, strongest evidence first:
 
