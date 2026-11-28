@@ -279,7 +279,8 @@ top-level folders, so an artist meets the folder spelling already there. Every f
 - **skipped**, with the reason: archives (extract them and plan again),
   video (it belongs with your video, not the music library), OS files, the
   Music app's library, links, unreadable files, files that aren't an
-  album's own, and the sidecars of a copy that isn't kept.
+  album's own, and the pictures and sidecars of a copy that isn't kept
+  (unless the same bytes are copied with the keeper).
 
 An album's own files are those in its folder; the pictures, sidecars and
 playlists one folder down; and the pictures at any depth in an art folder,
