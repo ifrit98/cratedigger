@@ -79,7 +79,8 @@ Load-bearing, not decorative — several have already caught real bugs.
    registered copy volumes (the NAS Music library and Video share, the
    essentials drive, cards), from a plan you have reviewed, run with
    `--execute`, and never overwrites or deletes a file. Video is copied
-   only as you select it, plan by plan, with its original names. A damaged copy a reviewed repair plan replaces is
+   only as you select it, plan by plan, with its original names, changed
+   only where SMB can't store them. A damaged copy a reviewed repair plan replaces is
    moved into quarantine on the same volume, never deleted. Tag writing
    stays opt-in. The audit verifies every path it claims;
    it never modifies one.

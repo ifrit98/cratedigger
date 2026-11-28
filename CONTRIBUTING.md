@@ -22,8 +22,9 @@ that violates one will be declined however good it otherwise is.
    - Video goes only to the `video` volume, and only the video a person
      selected for that plan, into the library they chose (Concerts,
      Movies, TV or Documentaries), with its original folder and file
-     names. Video not selected is skipped and listed, so a later plan can
-     take it.
+     names, changed only where SMB can't store them, as for music, and
+     every change logged. Video not selected is skipped and listed, so a
+     later plan can take it.
    - cratedigger's own files (the output folder, the restore record folders)
      go on a drive it is not reading music from, never on a source, backup
      or scratch volume.
