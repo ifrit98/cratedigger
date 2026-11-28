@@ -9,11 +9,27 @@ guessed.
 These are not style preferences. Each one has caught a real bug, and a change
 that violates one will be declined however good it otherwise is.
 
-1. **Read-only with respect to someone's music.** Nothing is moved, renamed
-   or retagged outside `cratedigger tags`, which is opt-in per run, backs up
-   every tag before writing and has a verified undo. No other code path may
-   open an audio file for writing. If a feature seems to need one, say so in
-   an issue first.
+1. **Read-only with respect to someone's music, except on copy volumes.**
+   - A source volume (a drive cratedigger reads music from) is never
+     written. Nothing on it is opened for writing, moved, renamed, retagged
+     or deleted.
+   - Music and library files are written only to registered copy volumes:
+     role `primary`, `essentials` or `card` (the NAS library, the essentials
+     drive, cards). They are written only from a plan a person has reviewed,
+     run with an explicit `--execute`, and through the one write guard
+     (`guard.py`). Backup, scratch and unregistered volumes never receive
+     them.
+   - cratedigger's own files (the output folder, the restore record folders)
+     go on a drive it is not reading music from, never on a source, backup
+     or scratch volume.
+   - A write creates a new file under a temporary name, checks it, then
+     renames it into place. An existing file is never overwritten, and
+     nothing is deleted except a pass's own temporary files.
+   - No code path opens an existing audio file for writing except
+     `cratedigger tags`. It is opt-in per run, backs up every tag before
+     writing and has a verified undo; on registered drives it writes to copy
+     volumes only.
+   - If a feature seems to need anything else, say so in an issue first.
 2. **A wrong answer is worse than none.** Extraction declines rather than
    guesses. Anything uncertain carries a `confidence` and a `source`. A patch
    that raises a hit rate by loosening a guard is a regression, not an
@@ -22,8 +38,18 @@ that violates one will be declined however good it otherwise is.
 3. **No silent overwrites.** External sources produce decision sheets. A
    person rules, the ruling is stored with its citation, and it outranks
    inference.
-4. **Everything generated is disposable.** Only `vocab/` is irreplaceable.
-   Output directories must be safe to delete at any moment.
+4. **Everything generated is disposable, except the restore record.**
+   Output directories must be safe to delete at any moment. Only `vocab/`
+   and the restore record are irreplaceable. The restore record is each
+   plan run's CSV sheets and `plan.json`, which map every copied file back to
+   its source drive and path, with checksums.
+   - It is written once and never edited by the tool.
+   - It lives outside the output folder, in every record folder configured,
+     each copy with a checksum list that is checked after writing.
+   - A copy pass also writes it to the copy volume beside the library (so the
+     NAS backup holds it too) before it copies any music.
+   - No pass copies music unless the record is intact in at least two places
+     on different drives. `clean` never touches it.
 5. **Zero install.** Standard library only. Anything needing a binary or an
    API key is optional, behind a flag, and degrades to current behaviour when
    absent. `mutagen` is the single optional dependency and `tags` refuses to

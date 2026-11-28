@@ -69,14 +69,21 @@ Stated because each is a plausible-sounding trap:
 
 Load-bearing, not decorative — several have already caught real bugs.
 
-1. **Read-only with respect to your music.** Nothing is moved, renamed or
-   retagged. The audit verifies every path it claims; it never modifies one.
+1. **Read-only with respect to your music.** Nothing on a source drive is
+   moved, renamed, retagged or deleted. Consolidation writes only to
+   registered copy volumes (the NAS library, the essentials drive, cards),
+   from a plan you have reviewed, run with `--execute`, and never overwrites
+   a file; tag writing stays opt-in. The audit verifies every path it claims;
+   it never modifies one.
 2. **A wrong answer is worse than none.** Extraction declines rather than
    guesses. Anything uncertain carries a confidence and a source.
 3. **No silent overwrites.** External sources produce decision sheets. A
    person rules; the ruling is stored with its citation and outranks
    inference.
-4. **Everything generated is disposable.** Only `vocab/` is irreplaceable.
+4. **Everything generated is disposable, except the restore record.** Only
+   `vocab/` and the restore record are irreplaceable. The restore record
+   maps every copied file back to its source; it is written once and kept in
+   at least two places on different drives, outside the output folder.
 5. **Inspectable by default.** Artifacts are text a human can read, diff and
    grep.
 6. **Zero install.** Standard library only. Anything needing a binary or an
