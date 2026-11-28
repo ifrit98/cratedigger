@@ -3191,6 +3191,76 @@ def main():
                                       exact["status"]))
         record("M6", "tags-only changes and lossy decodes told from damage",
                m6_tags_changed)
+
+        def m6_crafted_paths():
+            # a run folder edited by hand, its checksums made again in the
+            # working copy and the record folder, naming "../decoy": nothing
+            # outside the NAS may be touched, the decoy .cdpart least of all
+            sys.path.insert(0, PKG)
+            import guard as G
+            p = m6_project()
+            decoy = os.path.join(m6dir, "decoy.cdpart")
+            with open(decoy, "w") as fh:
+                fh.write("not cratedigger's")
+            src = p["sheets"]["copies"][0]
+            evil = dict(src, dest_path="../decoy")
+            made = []
+            for base in (os.path.join(p["out"], "plan"), recs6):
+                d = os.path.join(base, "evil")
+                shutil.copytree(p["folder"], d)
+                rows = list(p["sheets"]["copies"]) + [evil]
+                with open(os.path.join(d, "copies.csv"), "w",
+                          encoding="utf-8-sig", newline="") as fh:
+                    w = csv.DictWriter(fh, fieldnames=list(src))
+                    w.writeheader()
+                    w.writerows(rows)
+                meta = json.load(open(os.path.join(d, "plan.json"),
+                                      encoding="utf-8"))
+                meta["run_id"] = "evil"
+                with open(os.path.join(d, "plan.json"), "w",
+                          encoding="utf-8") as fh:
+                    json.dump(meta, fh, indent=1, sort_keys=True)
+                with open(os.path.join(d, "SHA256SUMS.txt"), "w") as fh:
+                    for n in ("volumes.csv", "files.csv", "copies.csv",
+                              "duplicates.csv", "plan.json"):
+                        fh.write("%s  %s\n" % (sha256(os.path.join(d, n)),
+                                               n))
+                made.append(d)
+            rc, text = run_py(COPIER, ["--config", m6["cfg_b"], "--out",
+                                       p["out"], "--plan", "evil",
+                                       "--execute"], m6_map())
+            kept = os.path.exists(decoy)
+            no_record = not os.path.exists(os.path.join(
+                nas6, ".cratedigger", "records", "evil"))
+            # the ledger, too, may not lead verify outside the NAS
+            lpath = os.path.join(nas6, ".cratedigger", "ledger.csv")
+            last, _ = ledger_of(nas6)
+            row = dict(next(iter(last.values())), path="../decoy.cdpart")
+            with open(lpath, "a", encoding="utf-8", newline="") as fh:
+                csv.DictWriter(fh, fieldnames=list(row),
+                               lineterminator="\r\n").writerow(row)
+            rc2, text2 = verify_run6("nas")
+            refused = []
+            for bad in ("../x", "/abs", "a//b", "./a", "C:/x", "a/../b", ""):
+                try:
+                    G.check_rel(bad)
+                except G.Refused:
+                    refused.append(bad)
+            nt_bad = []
+            for bad in ("a\\..\\b", "\\\\srv\\x", "a/.. /b"):
+                try:
+                    G.check_rel(bad, nt=True)
+                except G.Refused:
+                    nt_bad.append(bad)
+            fine = G.check_rel("Names/AC:DC/What?.flac")
+            return (rc != 0 and "could leave" in text and kept and no_record
+                    and rc2 == 1 and "unsafe path" in text2
+                    and os.path.exists(decoy) and len(refused) == 7
+                    and len(nt_bad) == 3 and len(fine) == 3,
+                    "copy rc %s, decoy kept %s; verify rc %s; refused %d/7, "
+                    "nt %d/3" % (rc, kept, rc2, len(refused), len(nt_bad)))
+        record("M6", "a hand-edited plan or ledger can't reach outside the "
+               "NAS", m6_crafted_paths)
     finally:
         for d in ("fixture", "again", "ro", "remount", "driveC"):
             path = os.path.join(tmp, d)

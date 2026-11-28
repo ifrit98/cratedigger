@@ -14,7 +14,9 @@ CONTRIBUTING rule 1, as code:
 - new_temp() creates `<name>.cdpart` exclusively, and place() moves it to
   its final name without ever replacing a file that is there.
 - remove_own_temp() is the only delete: it removes a `.cdpart` file and
-  nothing else.
+  nothing else, and, given the volumes, only where writable() allows.
+- check_rel() refuses a relative path from a plan or a ledger that could
+  leave its volume: absolute, `..`, empty segments, a drive letter.
 
 Every path handed to the OS is wrapped in volumes.long_path, so paths over
 260 characters work on Windows.
@@ -24,6 +26,7 @@ Every path handed to the OS is wrapped in volumes.long_path, so paths over
 import argparse
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -41,6 +44,23 @@ TEMP_SUFFIX = ".cdpart"
 
 class Refused(Exception):
     """A write the rules don't allow. Nothing was written."""
+
+
+def check_rel(rel, nt=None):
+    """The segments of REL, a path relative to a volume's root; Refused if
+    it is absolute, has `.`, `..` or empty segments, or a drive letter."""
+    nt = (os.name == "nt") if nt is None else nt
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        raise Refused("refusing an empty path")
+    parts = re.split(r"[/\\]", rel) if nt else rel.split("/")
+    bad = (rel.startswith("/") or (nt and rel.startswith("\\"))
+           or re.match(r"^[A-Za-z]:", parts[0])
+           or any(p in ("", ".", "..") for p in parts)
+           or (nt and any(not p.rstrip(" .") for p in parts)))
+    if bad:
+        raise Refused("refusing %r: a path in a plan or ledger must stay "
+                      "inside its volume" % rel)
+    return parts
 
 
 def existing_ancestor(path):
@@ -138,12 +158,18 @@ def place(tmp, final):
     remove_own_temp(tmp)
 
 
-def remove_own_temp(path):
-    """Delete a temporary file a pass made. Refuses anything else."""
+def remove_own_temp(path, vols=None, own=False, cache=None):
+    """Delete a temporary file a pass made. Refuses anything else.
+
+    Given the registered volumes, it also refuses unless writable() allows
+    the file's final name.
+    """
     p = volumes.long_path(path)
     if not path.endswith(TEMP_SUFFIX):
         raise Refused("refusing to delete %s: only %s files are removed"
                       % (path, TEMP_SUFFIX))
+    if vols is not None:
+        writable(path[:-len(TEMP_SUFFIX)], vols, own=own, cache=cache)
     if os.path.islink(p) or (os.path.exists(p) and not os.path.isfile(p)):
         raise Refused("refusing to delete %s: not a regular file" % path)
     if os.path.exists(p):
@@ -155,7 +181,7 @@ def write_new(final, data, vols, own=False):
     writable(final, vols, own=own)
     makedirs(os.path.dirname(final), vols, own=own)
     tmp = final + TEMP_SUFFIX
-    remove_own_temp(tmp)
+    remove_own_temp(tmp, vols, own=own)
     with new_temp(final) as fh:
         fh.write(data)
         fh.flush()
@@ -163,7 +189,7 @@ def write_new(final, data, vols, own=False):
     try:
         place(tmp, final)
     except FileExistsError:
-        remove_own_temp(tmp)
+        remove_own_temp(tmp, vols, own=own)
         raise
 
 

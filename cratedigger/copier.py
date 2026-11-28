@@ -329,7 +329,7 @@ class Copier:
                              % (st.st_size, size))
         guard.makedirs(os.path.dirname(final), self.vols, cache=self.seen)
         tmp = final + guard.TEMP_SUFFIX
-        guard.remove_own_temp(tmp)
+        guard.remove_own_temp(tmp, self.vols, cache=self.seen)
         h, n = hashlib.sha256(), 0
         dying = self.crash == ("mid", self.copied)
         misread = self.crash == ("readflip", self.copied)
@@ -352,11 +352,11 @@ class Copier:
                 fo.flush()
                 os.fsync(fo.fileno())
         except OSError as e:
-            guard.remove_own_temp(tmp)
+            guard.remove_own_temp(tmp, self.vols, cache=self.seen)
             return self.note(row, "error", "copy failed: %s"
                              % (e.strerror or e))
         if n != size or h.hexdigest() != want:
-            guard.remove_own_temp(tmp)
+            guard.remove_own_temp(tmp, self.vols, cache=self.seen)
             return self.note(row, "error", "the source does not match the "
                              "plan's checksum: it changed since it was "
                              "hashed")
@@ -366,13 +366,13 @@ class Copier:
                 fh.seek(0)
                 fh.write(bytes([first[0] ^ 0xFF]))
         if sha256_path(tmp) != want:
-            guard.remove_own_temp(tmp)
+            guard.remove_own_temp(tmp, self.vols, cache=self.seen)
             return self.note(row, "error", "the copy read back differently "
                              "from what was written: check the destination")
         try:
             guard.place(tmp, final)
         except FileExistsError:
-            guard.remove_own_temp(tmp)
+            guard.remove_own_temp(tmp, self.vols, cache=self.seen)
             return self.note(row, "refused", "a file appeared there during "
                              "the copy; nothing is overwritten")
         try:
@@ -447,6 +447,17 @@ def main():
                 if r.get("dest_volume_id") == dest_id]
     if any(r["source_volume_id"] == dest_id for r in rows):
         sys.exit("refusing: the plan copies from the destination to itself")
+    unsafe = []
+    for r in rows:
+        for k in ("dest_path", "source_path"):
+            try:
+                guard.check_rel(r.get(k))
+            except guard.Refused as e:
+                unsafe.append(str(e))
+    if unsafe:
+        sys.exit("refusing: the plan has paths that could leave their "
+                 "drive; nothing was written:\n  - " + "\n  - ".join(
+                     unsafe[:10]))
     rows.sort(key=lambda r: (order.get(r["source_volume_id"], 1 << 30),
                              r["source_volume_id"], r["source_path"]))
     src_root = {vid: volumes.where(vid, hints.get(vid, []))
@@ -497,13 +508,18 @@ def main():
     if crash_point() == ("record", 0):
         os._exit(9)
 
-    # the only deletes: this plan's own temporary files, left by a crash
-    left = 0
+    # the only deletes: this plan's own temporary files, left by a crash,
+    # each where the guard allows the file itself to go
+    left, seen = 0, {}
     for r in rows:
         tmp = os.path.join(mount, *r["dest_path"].split("/")) + \
             guard.TEMP_SUFFIX
         if os.path.exists(volumes.long_path(tmp)):
-            guard.remove_own_temp(tmp)
+            try:
+                guard.remove_own_temp(tmp, vols, cache=seen)
+            except guard.Refused as e:
+                print("  left in place: %s" % e)
+                continue
             left += 1
     if left:
         print("  removed %d temporary files left by an interrupted run"

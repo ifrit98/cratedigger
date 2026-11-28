@@ -133,6 +133,11 @@ def healthy_copy(rel, want, vol, vols, hints):
         if not root or not path:
             notes.append("%s: not connected" % name)
             continue
+        try:
+            guard.check_rel(path)
+        except guard.Refused:
+            notes.append("%s: unsafe path in the ledger" % name)
+            continue
         full = os.path.join(root, *path.split("/"))
         if not os.path.isfile(volumes.long_path(full)):
             notes.append("%s: not there" % name)
@@ -309,6 +314,11 @@ def main():
     started, started_ts = time.strftime("%Y-%m-%dT%H:%M:%S%z"), time.time()
     results = {}
     for rel in paths:
+        try:
+            guard.check_rel(rel)
+        except guard.Refused as e:
+            results[rel] = {"status": "unsafe path", "detail": str(e)}
+            continue
         full = os.path.join(mount, *rel.split("/"))
         results[rel] = check_file(full, rel, ledger[rel], vol["id"],
                                   args.quick)
