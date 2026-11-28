@@ -608,12 +608,12 @@ def main():
                 continue
             c.one(r, root)
     n = c.counts
-    print("copied %d, replaced %d (the damaged files are in %s/quarantine/"
-          "%s/), already there %d, refused %d, errors %d, source not "
-          "connected %d; %d done before" % (
-              n["copied"], n["replaced"], guard.OWN_DIR, meta["run_id"],
-              n["already there"], n["refused"], n["error"],
-              n["not connected"], done))
+    moved = (" (the damaged files are in %s/quarantine/%s/)" % (
+        guard.OWN_DIR, meta["run_id"])) if n["replaced"] else ""
+    print("copied %d, replaced %d%s, already there %d, refused %d, errors "
+          "%d, source not connected %d; %d done before" % (
+              n["copied"], n["replaced"], moved, n["already there"],
+              n["refused"], n["error"], n["not connected"], done))
     print("log: %s" % log_file)
     if n["refused"] or n["error"] or n["not connected"]:
         print("not finished: fix the rows above and run again; finished "
