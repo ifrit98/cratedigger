@@ -215,6 +215,19 @@ def build(base):
            "-metadata", "GENRE=Jazz", p)
         add("3", "B", p)
 
+    # sidecars of cases 1 to 3: the same cover in each copy, and notes that
+    # differ, so the plan has to decide what a copy not kept leaves behind
+    side = []
+    for drive_, folder in (("A", album_a), ("B", jazz), ("B", retag)):
+        cover_ = os.path.join(folder, "folder.jpg")
+        with open(cover_, "wb") as fh:
+            fh.write(b"\xff\xd8\xff\xe0" + b"Album One cover" + b"\0" * 48)
+        notes = os.path.join(folder, "info.nfo")
+        with open(notes, "w", encoding="utf-8") as fh:
+            fh.write("ripped to %s:%s\n" % (drive_, rel(drive_, folder)[1]))
+        side.append((rel(drive_, cover_), rel(drive_, notes)))
+    cases["1"]["info"]["sidecars"] = side
+
     # 4 -- a lossy copy of the same album; 5 -- a fake lossless from 128k
     if "libmp3lame" in enc:
         lossy_ext, lossy_codec = ".mp3", ["-c:a", "libmp3lame"]
@@ -364,9 +377,9 @@ def build(base):
         "A", os.path.join(A, "$RECYCLE.BIN"))[1]
 
     # 14 -- names other filesystems reject, or store differently
+    # each with its own audio, so none is a duplicate of another and the
+    # plan has to place every one of these names
     names = os.path.join(B, "Names")
-    seed_file = os.path.join(base, "_name_seed.flac")
-    noise(seed_file, seed=141, seconds=1, extra=["-sample_fmt", "s16"])
     attempts = [
         ("illegal_chars", os.path.join(names, "AC:DC", "What?.flac")),
         ("nfd", os.path.join(names, unicodedata.normalize("NFD", "Café"),
@@ -374,7 +387,9 @@ def build(base):
         ("case_lower", os.path.join(names, "bach", "01 Track.flac")),
         ("case_upper", os.path.join(names, "Bach", "01 Track.flac")),
     ]
-    for label, p in attempts:
+    for n, (label, p) in enumerate(attempts):
+        seed_file = os.path.join(base, "_name_seed.flac")
+        noise(seed_file, seed=141 + n, seconds=1, extra=["-sample_fmt", "s16"])
         try:
             if os.path.exists(p):
                 # the filesystem folded this name onto one already made
@@ -383,7 +398,7 @@ def build(base):
             add("14", "B", p, **{label: rel("B", p)[1]})
         except OSError as e:
             skipped["14:" + label] = "this filesystem refused it: %s" % e
-    os.remove(seed_file)
+        os.remove(seed_file)
 
     # 15 -- DSD, which ffmpeg can read but not write
     dsd = os.path.join(A, "DSD")

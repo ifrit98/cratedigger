@@ -732,6 +732,26 @@ def cmd_fingerprint(args):
     run("fingerprint.py", argv, "fingerprinting", allow=(2,))
 
 
+def cmd_plan(args):
+    """Write the copy plan and its restore record. Changes no drive."""
+    cfg = load_config()
+    out = out_dir(cfg)
+    if args.check:
+        folder = args.check if os.path.isdir(args.check) else \
+            os.path.join(out, "plan", args.check)
+        if not os.path.isdir(folder):
+            sys.exit(f"no plan {args.check!r} in {os.path.join(out, 'plan')}")
+        run("plan.py", ["--check", folder], f"checking plan {args.check}")
+        return
+    argv = ["--config", cfg["_path"], "--out", out,
+            "--manifest", manifest_path(cfg)]
+    if args.to:
+        argv += ["--to", args.to]
+    if args.run_id:
+        argv += ["--run-id", args.run_id]
+    run("plan.py", argv, "planning the copy")
+
+
 def cmd_apply(args):
     cfg = load_config()
     man = manifest_path(cfg)
@@ -1172,6 +1192,17 @@ def build_parser():
                        help="review duplicate clusters and emit a script")
     p.add_argument("--open", action="store_true")
     p.set_defaults(fn=cmd_duplicates)
+
+    p = sub.add_parser("plan",
+                       help="write the copy plan and restore record "
+                            "(changes no drive)")
+    p.add_argument("--to", default=None, metavar="ALIAS",
+                   help="the primary volume to copy to")
+    p.add_argument("--run-id", default=None,
+                   help="name the run folder (default: the time)")
+    p.add_argument("--check", default=None, metavar="RUN",
+                   help="check a written plan before it is executed")
+    p.set_defaults(fn=cmd_plan)
 
     p = sub.add_parser("tags",
                        help="write tags into your files (opt-in, reversible)")

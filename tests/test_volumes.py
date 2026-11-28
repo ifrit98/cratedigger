@@ -264,6 +264,8 @@ def main():
                  "ffmpeg/ffprobe not found")
             skip("cli: fingerprint a drive, or say fpcalc is missing",
                  "ffmpeg/ffprobe not found")
+            skip("cli: plan, check, and clean leaves the restore record",
+                 "ffmpeg/ffprobe not found")
         else:
             album = os.path.join(drive, "Artist", "Album")
             os.makedirs(album)
@@ -341,6 +343,35 @@ def main():
             check("cli: fingerprint a drive, or say fpcalc is missing",
                   r9 == 0 and fp_ok and sorted(os.listdir(drive)) == before,
                   "exit %s; %s" % (r9, c9.strip()[-100:]))
+
+            # the plan: a folder standing in for the NAS, a record folder on
+            # its own drive; `clean all` must leave every record
+            nas = os.path.join(tmp, "nas")
+            recs = os.path.join(tmp, "records")
+            os.makedirs(nas)
+            os.makedirs(recs)
+            env[V.MAP_ENV] = json.dumps({drive: "vol-test-D",
+                                         nas: "vol-test-NAS",
+                                         recs: "vol-test-REC"})
+            ra, ta = cd("volumes", "add", nas, "--alias", "nas",
+                        "--role", "primary")
+            with open(os.path.join(proj, "cratedigger.json")) as fh:
+                cfg = json.load(fh)
+            cfg["records"] = [recs]
+            with open(os.path.join(proj, "cratedigger.json"), "w") as fh:
+                json.dump(cfg, fh, indent=1)
+            rp, tp = cd("plan", "--run-id", "t1")
+            rk, tk = cd("plan", "--check", "t1")
+            rl, tl = cd("clean", "all", "--yes")
+            kept = [os.path.join(proj, "output", "plan", "t1", "files.csv"),
+                    os.path.join(recs, "t1", "files.csv")]
+            check("cli: plan, check, and clean leaves the restore record",
+                  ra == rp == rk == rl == 0
+                  and all(os.path.exists(k) for k in kept)
+                  and "checks passed" in tk and os.listdir(nas) == []
+                  and sorted(os.listdir(drive)) == before,
+                  "exit %s %s %s %s; %s" % (ra, rp, rk, rl,
+                                            (ta + tp + tk).strip()[-160:]))
     finally:
         os.environ.pop(V.MAP_ENV, None)
         if saved_map is not None:

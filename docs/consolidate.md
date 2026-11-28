@@ -230,3 +230,66 @@ preference only: no track becomes a duplicate.
 Views, the browser and tag plans still work on one library folder only, and
 refuse a merged manifest rather than resolve its paths against the wrong
 drive.
+
+## 8. Plan the copy
+
+```json
+"records": ["D:/cratedigger-records"]
+```
+
+First add at least one record folder to `cratedigger.json`, on a drive that
+is neither the NAS nor a drive you are consolidating. Then:
+
+```bash
+cratedigger plan
+cratedigger plan --check 20261128-143000
+```
+
+`plan` reads the catalogue, each drive's census and checksums, and
+`duplicates_decisions.csv`, and writes the sheets described in
+[outputs.md](outputs.md). It reads and writes no drive except cratedigger's
+own folders. Every file on every source drive gets one row in `files.csv`:
+
+- **copy**: to the NAS, at the path in `copies.csv`;
+- **duplicate**: not copied, because its keeper is; it names the keeper and
+  where the keeper goes;
+- **skipped**, with the reason: archives (extract them and plan again),
+  video (it belongs with your video, not the music library), OS files,
+  links, unreadable files, files outside any album folder, and the sidecars
+  of a copy that isn't kept.
+
+A cluster's keeper is the one you chose in `duplicates_decisions.csv`, or
+the preselected one. A cluster with neither is undecided, and every copy in
+it is copied. A decision whose cluster has changed since you made it is
+listed in `plan.json` and treated as undecided.
+
+**Layout.** Albums go to `{album_artist}/{year} - {album}{edition}/`
+(`layout` in `cratedigger.json`), and file names are kept. The album artist
+and title are used only when every track's tags agree; the album artist falls
+back to the artist when every track has the same one. Otherwise the album
+goes to `_Unsorted/<drive alias>/<its folder>/` for you to place. Names are
+changed only where NTFS, exFAT or SMB can't store them: Unicode normalised to
+NFC; `\ / : * ? " < > |` and trailing dots or spaces replaced; Windows'
+reserved names; paths over 240 characters; and names that differ only in
+case. Every change is logged in `copies.csv`.
+
+**The restore record.** The run folder is written to `output/plan/` and to
+every record folder, and each copy is read back against its
+`SHA256SUMS.txt`. A run folder is never rewritten. Record folders inside the
+output folder, or on a source, backup or scratch drive, are refused. The
+copier (M6) will also write the record to the NAS beside the library, so the
+NAS backup holds it too. It will copy nothing unless the record is intact on
+a drive other than the NAS.
+
+A plan is executable only when every file to copy has a checksum (`hash
+--volume NAME --all`), the NAS is connected with 5% to spare, and a record
+folder is on another drive. Otherwise it is written for review and says why.
+A run folder is never edited: the copier checks it against
+`SHA256SUMS.txt` and refuses one that changed. To change what is copied,
+change the inputs (for duplicates, `duplicates_decisions.csv`) and plan
+again.
+
+To restore a drive by hand, take its rows of `files.csv` and copy each file
+back from `dest_path` (or `keeper_dest_path` for a duplicate). `sha256`
+confirms it for copies and same-bytes duplicates. A rung 2 or 3 duplicate
+(a retagged or lossy copy) restores as its keeper.

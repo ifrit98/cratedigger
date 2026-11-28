@@ -46,6 +46,20 @@ Under `output/volumes/<volume_id>/`, one folder per registered drive; see
 | `quality.jsonl` | one row per lossless file: each window's band levels and effective bit depth, the flags and the values behind them. Field detail is at the top of `cratedigger/quality.py` |
 | `fingerprints.jsonl` | raw Chromaprint fingerprints of the first 120 s of each audio file, for rung 3 of the duplicate ladder (`fingerprint --volume`); format at the top of `cratedigger/identity.py`. Tracks under about 3 s are listed as too short |
 
+Under `output/plan/<run-id>/`, one folder per `cratedigger plan` run: the
+restore record. It is also written to every folder under `records` in
+`cratedigger.json`, and `clean` never removes it. The sheets are UTF-8 CSV
+(with a byte-order mark, so Excel reads accented names) and are written once.
+
+| file | |
+|---|---|
+| `volumes.csv` | every registered drive: ID, alias, role, label, serial, filesystem, and for sources the census's file count and bytes |
+| `files.csv` | every file the census found on every source drive, once: `status` is `copy`, `duplicate` or `skipped`, with the `reason`; its `sha256` and `audio_md5`; for a copy its `dest_path`, for a duplicate its keeper and the keeper's `keeper_dest_path` and `keeper_sha256` |
+| `copies.csv` | each file to place on the destination: source drive and path, `dest_path`, `sha256` and size, `placed_by` (which tags placed the album, or why it went to `_Unsorted`), and `renamed` with `rename_reason` for every change to a name |
+| `duplicates.csv` | each file not copied because its keeper is: the keeper, its destination, the rung and who confirmed it (`duplicates_decisions.csv`, or preselected) |
+| `plan.json` | the inputs and their SHA-256, counts, bytes against the destination's free space, the record folders, and `executable` with `not_executable_because` |
+| `SHA256SUMS.txt` | the SHA-256 of each of the above; `sha256sum -c SHA256SUMS.txt` checks a copy without cratedigger |
+
 Field-by-field detail is in [coltrane.md](coltrane.md) and
 [toolkit.md](toolkit.md).
 

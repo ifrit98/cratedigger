@@ -49,6 +49,8 @@ cratedigger init --library "D:\Music" --artist "Bill Evans"
 | `fingerprint --volume NAME` | raw Chromaprint fingerprints of a registered drive, so the merge can match a FLAC to its MP3. Needs `fpcalc`; no network; resumes if stopped |
 | `hash --volume NAME [--all]` | file and audio checksums for a registered drive, audio only unless `--all`. A full read of the drive; resumes if stopped |
 | `build` | derive the manifest, merging every scanned drive. Seconds |
+| `plan [--to ALIAS]` | write the copy plan and its restore record: every file on every source drive, copied, duplicate or skipped, with where it goes. Changes no drive |
+| `plan --check RUN` | check a written plan: every file accounted for once, destinations unique, every record copy intact, and it fits |
 | `views` | generate playlists. Seconds |
 | `browse` | build the interactive browser |
 | `audit` | adversarial data checks; exits with the HIGH count |

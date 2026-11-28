@@ -17,6 +17,7 @@ and its checks start counting.
 
 Needs ffmpeg; skips cleanly without it, like test_scan.py.
 """
+import csv
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,7 +37,7 @@ sys.path.insert(0, HERE)
 from fixtures import messy  # noqa: E402
 
 # Milestones whose checks must pass. Add one when it lands.
-ENABLED = ("M0", "M1", "M2", "M3")
+ENABLED = ("M0", "M1", "M2", "M3", "M4")
 
 CASE_COUNT = 18      # recomputed in main() from the enabled checks
 
@@ -45,6 +47,7 @@ CENSUS = os.path.join(PKG, "census.py")
 HASHES = os.path.join(PKG, "hashes.py")
 QUALITY = os.path.join(PKG, "quality.py")
 FINGERPRINT = os.path.join(PKG, "fingerprint.py")
+PLAN = os.path.join(PKG, "plan.py")
 BUILD_PY = os.path.join(PKG, "build.py")
 
 
@@ -341,13 +344,13 @@ def main():
         work = os.path.join(tmp, "work")
         os.makedirs(work)
 
-        def run_py(script, args, mapping=None):
+        def run_py(script, args, mapping=None, cwd=None):
             env = dict(os.environ, PYTHONIOENCODING="utf-8")
             env["CRATEDIGGER_VOLUME_MAP"] = json.dumps(
                 base_map if mapping is None else mapping)
             p = subprocess.run([sys.executable, script] + list(args),
                                stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, env=env)
+                               stderr=subprocess.STDOUT, env=env, cwd=cwd)
             return p.returncode, p.stdout.decode("utf-8", "replace")
 
         def jsonl(path):
@@ -1779,8 +1782,622 @@ def main():
             return ok, "keeping the cut copy: %s" % cut
         record("M3", "an intact track is never a duplicate of a damaged one",
                m3_damaged_keeper)
+        # ===================================== M4: the plan (plan.py)
+        # A project with drives A and B as sources, a folder standing in for
+        # the NAS, and two record folders, each on its own (mapped) drive.
+        m4dir = os.path.join(work, "m4")
+        m4 = {}
+
+        def snapshot(root):
+            out = {}
+            for d, _subs, fs in os.walk(root):
+                for f in fs:
+                    st = os.lstat(os.path.join(d, f))
+                    out[os.path.relpath(os.path.join(d, f), root)] = (
+                        st.st_size, st.st_mtime)
+            return out
+
+        def m4_map(extra=None):
+            m = dict(base_map)
+            m.update({os.path.join(m4dir, "nas"): "vol-test-N",
+                      os.path.join(m4dir, "recs1"): "vol-test-R1",
+                      os.path.join(m4dir, "recs2"): "vol-test-R2",
+                      os.path.join(m4dir, "project"): "vol-test-W"})
+            m.update(extra or {})
+            return m
+
+        def m4_vol_dirs(out, all_files=True):
+            for letter in "AB":
+                vd = os.path.join(out, "volumes", vid[letter])
+                os.makedirs(vd, exist_ok=True)
+                census_drive(letter)
+                shutil.copyfile(os.path.join(work, "census_%s.jsonl"
+                                             % letter),
+                                os.path.join(vd, "census.jsonl"))
+                shutil.copyfile(scan_drive(letter)[2],
+                                os.path.join(vd, "raw_probe.jsonl"))
+                if all_files:
+                    hash_drive(letter, extra=["--all"],
+                               out=os.path.join(vd, "hashes.jsonl"))
+                else:
+                    shutil.copyfile(hashes_of(letter)[2],
+                                    os.path.join(vd, "hashes.jsonl"))
+                shutil.copyfile(quality_of(letter)[2],
+                                os.path.join(vd, "quality.jsonl"))
+            return run_py(BUILD, [
+                "--raw", os.path.join(out, "volumes", vid["A"],
+                                      "raw_probe.jsonl"),
+                "--raw", os.path.join(out, "volumes", vid["B"],
+                                      "raw_probe.jsonl"), "--out", out])
+
+        def m4_config(records, name="cratedigger.json", proj=None):
+            proj = proj or os.path.join(m4dir, "project")
+            cfg = {"mode": "library", "output": "output", "volumes": [
+                {"id": vid["A"], "alias": "laptop", "role": "source"},
+                {"id": vid["B"], "alias": "tower", "role": "source"},
+                {"id": "vol-test-N", "alias": "nas", "role": "primary",
+                 "last_mount": os.path.join(m4dir, "nas")}],
+                "records": records}
+            path = os.path.join(proj, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh, indent=1)
+            return path
+
+        def m4_project():
+            if not m4:
+                proj = os.path.join(m4dir, "project")
+                out = os.path.join(proj, "output")
+                for d in ("nas", "recs1", "recs2"):
+                    os.makedirs(os.path.join(m4dir, d), exist_ok=True)
+                os.makedirs(out, exist_ok=True)
+                m4["before"] = {k: snapshot(drive[k]) for k in "AB"}
+                rc, text = m4_vol_dirs(out)
+                m4.update(proj=proj, out=out, build=(rc, text),
+                          cfg=m4_config([os.path.join(m4dir, "recs1"),
+                                         os.path.join(m4dir, "recs2")]))
+            return m4
+
+        def plan_run(run_id, cfg=None, extra=(), mapping=None, out=None):
+            p = m4_project()
+            return run_py(PLAN, ["--config", cfg or p["cfg"],
+                                 "--out", out or p["out"],
+                                 "--run-id", run_id] + list(extra),
+                          mapping or m4_map())
+
+        def sheets(folder):
+            got = {}
+            for name in ("files", "copies", "duplicates", "volumes"):
+                path = os.path.join(folder, name + ".csv")
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8-sig", newline="") as fh:
+                        got[name] = list(csv.DictReader(fh))
+            path = os.path.join(folder, "plan.json")
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as fh:
+                    got["plan"] = json.load(fh)
+            return got
+
+        planned = {}
+
+        def main_plan():
+            if "main" not in planned:
+                p = m4_project()
+                rc, text = plan_run("r1")
+                folder = os.path.join(p["out"], "plan", "r1")
+                planned["main"] = (rc, text, folder, sheets(folder))
+            return planned["main"]
+
+        def by_src(sh, letter, rel):
+            return next((f for f in sh.get("files", [])
+                         if f["volume_id"] == vid[letter]
+                         and f["path"] == rel), {})
+
+        def m4_case14():
+            rc, text, folder, sh = main_plan()
+            rows = [by_src(sh, k, f) for k, f in cases["14"]["files"]]
+            copies = {(c["source_volume_id"], c["source_path"]): c
+                      for c in sh.get("copies", [])}
+            got = [copies.get((r.get("volume_id"), r.get("path")), {})
+                   for r in rows]
+            dests = [c.get("dest_path", "") for c in got]
+            bad = [d for d in dests if not d or any(ch in d for ch in
+                                                    ':*?"<>|\\')
+                   or unicodedata.normalize("NFC", d) != d]
+            info = cases["14"]["info"]
+            renamed = {c["source_path"]: c.get("rename_reason", "")
+                       for c in got if c.get("renamed") == "yes"}
+            want = [info[k] for k in ("illegal_chars", "nfd") if k in info]
+            pair = [info[k] for k in ("case_lower", "case_upper")
+                    if k in info]
+            # both spellings exist only on a case-sensitive filesystem; then
+            # the second is renamed. A name that needs no change keeps it.
+            pair_ok = (sum(1 for x in pair if x in renamed) == 1
+                       if len(pair) == 2 else
+                       all(x not in renamed for x in pair))
+            folded = len({d.casefold() for d in dests}) == len(dests)
+            return (rc == 0 and rows and not bad and folded and pair_ok
+                    and all(renamed.get(x) for x in want),
+                    "rc %s; %d files, renamed %s, bad %s; %s" % (
+                        rc, len(rows), sorted(renamed), bad, text[-120:]))
         record("M4", "case 14: hard names renamed in the plan, logged",
-               lambda: needs("plan.py", "M4"))
+               m4_case14)
+
+        def m4_safe_names():
+            # what a case-insensitive drive here cannot hold, checked directly
+            sys.path.insert(0, PKG)
+            import plan as P
+            pl = P.Placer()
+            a, _ = pl.album("r1", ["Music", "bach"])
+            b, wb = pl.album("r2", ["Music", "Bach"])
+            c, wc = pl.album("r3", ["music", "Mozart"])
+            f1 = pl.file(a, ["01.flac"], "x", ("v", "1"))
+            f2 = pl.file(a, ["01.FLAC"], "y", ("v", "2"))
+            f3 = pl.file(a, ["01.flac"], "x", ("v", "3"))
+            long_ = pl.file(a, ["n" * 300 + ".flac"], "z", ("v", "4"))
+            con = P.safe_component("CON.flac")
+            dots = P.safe_component("Album... ")
+            nfd = P.safe_component(unicodedata.normalize("NFD", "Café"))
+            plain = P.safe_component("01 Track.flac")
+            got = {"case clash": b, "parent": c, "file clash": f2[0],
+                   "identical": f3[2], "long": len(long_[0]),
+                   "con": con[0], "dots": dots[0], "nfd": nfd[1],
+                   "plain": plain}
+            ok = (b == ["Music", "Bach (2)"] and wb
+                  and c == ["Music", "Mozart"] and wc
+                  and f1[0] == "Music/bach/01.flac"
+                  and f2[0] == "Music/bach/01 (2).FLAC" and f2[1]
+                  and f3[2] == ("v", "1")
+                  and len(long_[0]) <= P.MAX_PATH
+                  and long_[0].endswith(".flac")
+                  and con[0] == "_CON.flac" and dots[0] == "Album"
+                  and nfd[0] == "Caf\u00e9" and nfd[1]
+                  and plain == ("01 Track.flac", []))
+            return ok, str(got)
+        record("M4", "names: case clashes, long paths, reserved names, NFC",
+               m4_safe_names)
+
+        def m4_layout():
+            # Album One is kept from one of its copies; wherever it comes
+            # from, its tags place it
+            rc, _, _, sh = main_plan()
+            one = by_src(sh, "A", cases["1"]["files"][0][1])
+            dest = one.get("dest_path") or one.get("keeper_dest_path") or ""
+            same = [by_src(sh, k, f) for k, f in cases["9"]["files"]]
+            c1 = next((c for c in sh.get("copies", [])
+                       if c["dest_path"] == dest), {})
+            return (dest.startswith("Fixture Artist/2001 - Album One/")
+                    and dest.endswith(".flac")
+                    and "tags" in c1.get("placed_by", "")
+                    and [r.get("dest_path") for r in same] == [
+                        "_Unsorted/laptop/Music/Shared Path/Same Name/"
+                        "01 Track.flac",
+                        "_Unsorted/tower/Music/Shared Path/Same Name/"
+                        "01 Track.flac"],
+                   "%s; %s" % (dest, [r.get("dest_path") for r in same]))
+        record("M4", "the layout uses agreed tags; others go to _Unsorted",
+               m4_layout)
+
+        def m4_accounting():
+            rc, text, folder, sh = main_plan()
+            rc2, check = run_py(PLAN, ["--check", folder], m4_map())
+            census = {(vid[k], r["path"]) for k in "AB"
+                      for r in census_drive(k)[1]}
+            listed = [(f["volume_id"], f["path"]) for f in sh["files"]]
+            statuses = {f["status"] for f in sh["files"]}
+            skipped_ok = all(f["reason"] for f in sh["files"]
+                             if f["status"] == "skipped")
+            return (rc == 0 and rc2 == 0 and set(listed) == census
+                    and len(listed) == len(census)
+                    and statuses <= {"copy", "duplicate", "skipped"}
+                    and skipped_ok and sh["plan"]["executable"],
+                    "plan rc %s, check rc %s; %d listed of %d; %s" % (
+                        rc, rc2, len(listed), len(census),
+                        (check if rc2 else text)[-200:]))
+        record("M4", "every census file is accounted for once; check passes",
+               m4_accounting)
+
+        def m4_kinds():
+            rc, _, _, sh = main_plan()
+            info = cases["12"]["info"]
+            z = by_src(sh, "A", cases["12"]["files"][0][1])
+            iso = by_src(sh, "A", cases["12"]["files"][1][1])
+            junk = [by_src(sh, k, f) for k, f in cases["13"]["files"]]
+            lost = by_src(sh, "A", info["mislabelled"])
+            dmg = by_src(sh, "A", cases["11"]["files"][0][1])
+            ok = (z.get("status") == "skipped" and "archive" in z["reason"]
+                  and iso.get("status") == "copy"
+                  and all(j.get("status") == "skipped" for j in junk)
+                  and lost.get("status") == "copy"
+                  and dmg.get("status") == "copy")
+            return ok, "zip %s, iso %s, junk %s, no-extension %s, " \
+                "truncated %s" % (z.get("status"), iso.get("status"),
+                                  [j.get("status") for j in junk],
+                                  lost.get("status"), dmg.get("status"))
+        record("M4", "archives and junk skipped with reasons; no audio left",
+               m4_kinds)
+
+        def m4_restore_by_hand():
+            # stand in for the copier, then restore drive B by hand from the
+            # sheets, with csv and shutil.copy2 only
+            rc, _, folder, _ = main_plan()
+            nas = os.path.join(m4dir, "nas")
+            with open(os.path.join(folder, "copies.csv"),
+                      encoding="utf-8-sig", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    src = os.path.join(drive[{v: k for k, v in vid.items()}
+                                             [row["source_volume_id"]]],
+                                       *row["source_path"].split("/"))
+                    dst = os.path.join(nas, *row["dest_path"].split("/"))
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copy2(src, dst)
+            back = os.path.join(m4dir, "restored_B")
+            exact = keeper = skipped = 0
+            wrong = []
+            with open(os.path.join(folder, "files.csv"),
+                      encoding="utf-8-sig", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    if row["volume_id"] != vid["B"]:
+                        continue
+                    if row["status"] == "skipped":
+                        skipped += 1
+                        continue
+                    frm = row["dest_path"] or row["keeper_dest_path"]
+                    dst = os.path.join(back, *row["path"].split("/"))
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copy2(os.path.join(nas, *frm.split("/")), dst)
+                    got = sha256(dst)
+                    if row["status"] == "copy" or row["rung"] == "1":
+                        orig = sha256(os.path.join(drive["B"],
+                                                   *row["path"].split("/")))
+                        if got == row["sha256"] == orig:
+                            exact += 1
+                        else:
+                            wrong.append(row["path"])
+                    elif got == row["keeper_sha256"]:
+                        keeper += 1
+                    else:
+                        wrong.append(row["path"])
+            return (rc == 0 and exact > 10 and keeper >= 3 and not wrong,
+                    "%d exact, %d restored as their keeper, %d skipped; "
+                    "wrong %s" % (exact, keeper, skipped, wrong[:3]))
+        record("M4", "restore by hand: csv and copy2 rebuild drive B",
+               m4_restore_by_hand)
+
+        def volumes_inside(path, root):
+            rel = os.path.relpath(os.path.realpath(path),
+                                  os.path.realpath(root))
+            return not rel.startswith(os.pardir)
+
+        def m4_records():
+            rc, text, folder, sh = main_plan()
+            p = m4_project()
+            copies = [os.path.join(m4dir, r, "r1") for r in ("recs1", "recs2")]
+            same = []
+            for c in copies:
+                for name in ("files.csv", "plan.json", "SHA256SUMS.txt"):
+                    with open(os.path.join(folder, name), "rb") as a, \
+                            open(os.path.join(c, name), "rb") as b:
+                        same.append(a.read() == b.read())
+            before = sha256(os.path.join(copies[0], "files.csv"))
+            rc2, again = plan_run("r1")
+            after = sha256(os.path.join(copies[0], "files.csv"))
+            outside = all(not volumes_inside(c, p["out"]) for c in copies)
+            return (rc == 0 and all(same) and len(same) == 6
+                    and "verified" in text and rc2 != 0
+                    and "written once" in again and before == after
+                    and outside and len(sh["plan"]["records"]) == 2,
+                    "copies identical %s; rerun rc %s: %s" % (
+                        all(same), rc2, again.strip()[-80:]))
+        record("M4", "the record goes to every record folder, once, verified",
+               m4_records)
+
+        def m4_sums_tool():
+            # the record checks without cratedigger, with the system's own
+            # checksum tool
+            rc, _, _, _ = main_plan()
+            folder = os.path.join(m4dir, "recs1", "r1")
+            for cmd in (["sha256sum", "-c"], ["shasum", "-a", "256", "-c"]):
+                if shutil.which(cmd[0]):
+                    break
+            else:
+                raise Skip("neither sha256sum nor shasum is installed")
+            p = subprocess.run(cmd + ["SHA256SUMS.txt"], cwd=folder,
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+            out = p.stdout.decode("utf-8", "replace")
+            oks = [ln for ln in out.splitlines() if ln.endswith(": OK")]
+            return (rc == 0 and p.returncode == 0 and len(oks) == 5,
+                    "%s exit %s: %s" % (cmd[0], p.returncode,
+                                        out.strip()[-120:]))
+        record("M4", "the record checks with sha256sum alone", m4_sums_tool)
+
+        def m4_relative_records():
+            # a relative record folder is found from the config's folder,
+            # wherever plan is run from
+            p = m4_project()
+            rel_cfg = m4_config(["../recs_rel"], "relative.json")
+            os.makedirs(os.path.join(m4dir, "recs_rel"), exist_ok=True)
+            # two levels down, so "../recs_rel" from here is another folder
+            elsewhere = os.path.join(m4dir, "elsewhere", "deeper")
+            os.makedirs(elsewhere, exist_ok=True)
+            rc, text = run_py(PLAN, ["--config", rel_cfg, "--out", p["out"],
+                                     "--run-id", "r-rel"],
+                              m4_map({os.path.join(m4dir, "recs_rel"):
+                                      "vol-test-R3"}), cwd=elsewhere)
+            got = os.path.exists(os.path.join(m4dir, "recs_rel", "r-rel",
+                                              "files.csv"))
+            return (rc == 0 and got and os.listdir(elsewhere) == []
+                    and os.listdir(os.path.dirname(elsewhere)) == ["deeper"],
+                    "rc %s, written %s; %s" % (rc, got, text.strip()[-100:]))
+        record("M4", "a relative record folder is read from the config's "
+               "folder", m4_relative_records)
+
+        def m4_record_damaged():
+            # a record copy that changes after it was written fails --check,
+            # whichever copy the check is run on
+            rc, _, folder, _ = main_plan()
+            rc0, t0 = run_py(PLAN, ["--check", folder], m4_map())
+            bad = os.path.join(m4dir, "recs2", "r1", "copies.csv")
+            with open(bad, "ab") as fh:
+                fh.write(b"x")
+            rc1, t1 = run_py(PLAN, ["--check", os.path.dirname(bad)],
+                             m4_map())
+            rc2, t2 = run_py(PLAN, ["--check", folder], m4_map())
+            named = [ln for ln in t2.splitlines() if ln.startswith("FAIL")]
+            return (rc0 == 0 and rc1 != 0 and "copies.csv changed" in t1
+                    and rc2 != 0 and len(named) == 1
+                    and "recs2" in named[0],
+                    "before rc %s; damaged copy rc %s; working copy rc %s: "
+                    "%s" % (rc0, rc1, rc2, named))
+        record("M4", "a damaged record copy fails the check",
+               m4_record_damaged)
+
+        def m4_tags_disagree():
+            sys.path.insert(0, PKG)
+            import plan as P
+            rel = {"tracks": [{"path": "a"}, {"path": "b"}],
+                   "folder_hints": {"year": 1999}}
+            mixed = {"a": {"tags": {"ARTIST": "X", "ALBUM": "Al"}},
+                     "b": {"tags": {"ARTIST": "Y", "ALBUM": "Al"}}}
+            part = {"a": {"tags": {"ALBUM_ARTIST": "X", "ALBUM": "Al",
+                                   "DATE": "2001"}},
+                    "b": {"tags": {"ALBUM": "Al", "DATE": "2002"}}}
+            v1, _ = P.album_values(rel, mixed)
+            v2, s2 = P.album_values(rel, part)
+            return ("album_artist" not in v1 and v1.get("album") == "Al"
+                    and "album_artist" not in v2
+                    and v2.get("year") == 1999
+                    and s2.get("year") == "folder name",
+                    "%s | %s" % (v1, v2))
+        record("M4", "tags that disagree are not used to place an album",
+               m4_tags_disagree)
+
+        def m4_sidecars():
+            # the kept copy's sidecars go with it; in a copy not kept, the
+            # same cover is a duplicate of the kept one and the notes that
+            # differ are skipped with a reason
+            rc, _, _, sh = main_plan()
+            wrong, seen = [], 0
+            for (cover_ref, notes_ref), track_ref in zip(
+                    cases["1"]["info"]["sidecars"],
+                    [cases["1"]["files"][0], cases["2"]["files"][0],
+                     cases["3"]["files"][0]]):
+                kept = by_src(sh, *track_ref).get("status") == "copy"
+                cov, nfo = by_src(sh, *cover_ref), by_src(sh, *notes_ref)
+                seen += 1
+                if kept:
+                    if (cov.get("status"), nfo.get("status")) != ("copy",
+                                                                  "copy"):
+                        wrong.append(("kept", cov.get("status"),
+                                      nfo.get("status")))
+                elif not (cov.get("status") == "duplicate"
+                          and cov.get("keeper_dest_path", "").endswith(
+                              "/folder.jpg")
+                          and nfo.get("status") == "skipped"
+                          and "not kept" in nfo.get("reason", "")):
+                    wrong.append(("not kept", cov.get("status"),
+                                  nfo.get("status")))
+            return seen == 3 and not wrong, "wrong: %s" % wrong
+        record("M4", "a copy not kept: same cover a duplicate, notes skipped",
+               m4_sidecars)
+
+        def m4_write_once():
+            # a run ID already used in one record folder is refused before
+            # anything is written anywhere
+            sys.path.insert(0, PKG)
+            import plan as P
+            p = m4_project()
+            os.makedirs(os.path.join(m4dir, "recs2", "r-used"))
+            rc, text = plan_run("r-used")
+            partial = [os.path.exists(x) for x in (
+                os.path.join(p["out"], "plan", "r-used"),
+                os.path.join(m4dir, "recs1", "r-used"))]
+            try:
+                P.write_run(os.path.join(m4dir, "recs2", "r-used"), [])
+                direct = "wrote"
+            except SystemExit as e:
+                direct = str(e)
+            return (rc != 0 and "written once" in text and not any(partial)
+                    and "written once" in direct,
+                    "rc %s, partial %s, direct %s" % (rc, partial, direct))
+        record("M4", "a used run ID is refused before anything is written",
+               m4_write_once)
+
+        def m4_check_catches():
+            # a plan with a row missing, or a duplicate pointing at the wrong
+            # place, fails --check even when its checksums are regenerated
+            rc, _, folder, _ = main_plan()
+            fails = {}
+            for name, col, fn in (
+                    ("files.csv", None, lambda rows: rows[1:]),
+                    ("duplicates.csv", "keeper_dest_path",
+                     lambda rows: [dict(r, keeper_dest_path="elsewhere")
+                                   for r in rows])):
+                bad = os.path.join(m4dir, "bad_" + name.split(".")[0], "r1")
+                if os.path.exists(bad):
+                    shutil.rmtree(os.path.dirname(bad))
+                shutil.copytree(folder, bad)
+                path = os.path.join(bad, name)
+                with open(path, encoding="utf-8-sig", newline="") as fh:
+                    rd = csv.DictReader(fh)
+                    cols, rows = rd.fieldnames, list(rd)
+                with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+                    w = csv.DictWriter(fh, fieldnames=cols)
+                    w.writeheader()
+                    w.writerows(fn(rows))
+                with open(os.path.join(bad, "SHA256SUMS.txt"), "w") as fh:
+                    for n in ("volumes.csv", "files.csv", "copies.csv",
+                              "duplicates.csv", "plan.json"):
+                        fh.write("%s  %s\n" % (sha256(os.path.join(bad, n)),
+                                               n))
+                rcb, text = run_py(PLAN, ["--check", bad], m4_map())
+                fails[name] = (rcb, [ln[6:60] for ln in text.splitlines()
+                                     if ln.startswith("FAIL")])
+            f_rc, f_lines = fails["files.csv"]
+            d_rc, d_lines = fails["duplicates.csv"]
+            return (f_rc != 0 and any("exactly once" in x for x in f_lines)
+                    and d_rc != 0 and any("keeper that is copied" in x
+                                          for x in d_lines), str(fails))
+        record("M4", "--check catches a missing row and a wrong keeper",
+               m4_check_catches)
+
+        def m4_space():
+            saved = os.environ.get("CRATEDIGGER_TEST_FREE_BYTES")
+            os.environ["CRATEDIGGER_TEST_FREE_BYTES"] = "1000"
+            try:
+                rc, text = plan_run("r-full")
+                folder = os.path.join(m4_project()["out"], "plan", "r-full")
+                rc2, check = run_py(PLAN, ["--check", folder], m4_map())
+            finally:
+                if saved is None:
+                    os.environ.pop("CRATEDIGGER_TEST_FREE_BYTES", None)
+                else:
+                    os.environ["CRATEDIGGER_TEST_FREE_BYTES"] = saved
+            j = sheets(folder).get("plan", {})
+            why = " ".join(j.get("not_executable_because", []))
+            return (rc == 0 and j.get("executable") is False
+                    and "does not fit" in why and rc2 != 0
+                    and "FAIL  it fits" in check,
+                    "%s; check rc %s" % (why[:100], rc2))
+        record("M4", "a plan that does not fit the NAS is not executable",
+               m4_space)
+
+        def m4_record_drives():
+            p = m4_project()
+            one = m4_config([os.path.join(m4dir, "recs1", "a"),
+                             os.path.join(m4dir, "recs1", "b")], "one.json")
+            rc1, t1 = plan_run("r-one", one)
+            nas_only = m4_config([os.path.join(m4dir, "nas", "records")],
+                                 "nas.json")
+            rc2, t2 = plan_run("r-nas", nas_only)
+            j2 = sheets(os.path.join(p["out"], "plan", "r-nas")).get(
+                "plan", {})
+            return (rc1 == 0 and "on 1 drive" in t1 and rc2 == 0
+                    and j2.get("executable") is False
+                    and any("other than the destination" in b for b in
+                            j2.get("not_executable_because", [])),
+                    "%s | %s" % (t1.strip()[-60:], t2.strip()[-100:]))
+        record("M4", "two record folders on one drive count once",
+               m4_record_drives)
+
+        def m4_record_refused():
+            p = m4_project()
+            src = m4_config([os.path.join(drive["A"], "records")],
+                            "src.json")
+            rc1, t1 = plan_run("r-src", src)
+            inside = m4_config([os.path.join(p["out"], "records")],
+                               "inside.json")
+            rc2, t2 = plan_run("r-inside", inside)
+            made = [os.path.exists(os.path.join(p["out"], "plan", r))
+                    for r in ("r-src", "r-inside")]
+            return (rc1 != 0 and "refusing record folder" in t1
+                    and rc2 != 0 and "disposable" in t2 and not any(made)
+                    and not os.path.exists(os.path.join(drive["A"],
+                                                        "records")),
+                    "%s | %s" % (t1.strip()[-80:], t2.strip()[-60:]))
+        record("M4", "a record folder on a source or in output is refused",
+               m4_record_refused)
+
+        def m4_checksums_needed():
+            # audio-only checksums: sidecars to copy have none, so the plan
+            # is written for review but cannot be executed
+            p = m4_project()
+            proj2 = os.path.join(m4dir, "project2")
+            out2 = os.path.join(proj2, "output")
+            os.makedirs(out2, exist_ok=True)
+            rc0, _ = m4_vol_dirs(out2, all_files=False)
+            cfg2 = m4_config([os.path.join(m4dir, "recs1")], proj=proj2)
+            rc, text = run_py(PLAN, ["--config", cfg2, "--out", out2,
+                                     "--run-id", "r-audio"],
+                              m4_map({proj2: "vol-test-W2"}))
+            j = sheets(os.path.join(out2, "plan", "r-audio")).get("plan", {})
+            why = " ".join(j.get("not_executable_because", []))
+            rc2, check = run_py(PLAN, ["--check", os.path.join(
+                out2, "plan", "r-audio")], m4_map({proj2: "vol-test-W2"}))
+            return (rc0 == 0 and rc == 0 and j.get("executable") is False
+                    and "--all" in why and rc2 != 0,
+                    "%s; check rc %s" % (why[:120], rc2))
+        record("M4", "not executable until every copy has a checksum",
+               m4_checksums_needed)
+
+        def m4_decisions():
+            p = m4_project()
+            rc, _, _, sh = main_plan()
+            lib = json.load(open(os.path.join(p["out"], "library.json"),
+                                 encoding="utf-8"))
+            ra = release_of(lib, cases["10"]["files"][0])
+            c = cluster_with(lib, ra["release_id"])
+            bonus = cases["10"]["files"][-1]
+            default = by_src(sh, *bonus)
+            a1 = by_src(sh, *cases["10"]["files"][0])
+            dec = os.path.join(p["out"], "duplicates_decisions.csv")
+            with open(dec, "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["cluster", "rung", "release_id", "volume_id",
+                            "path", "choice", "decided_by", "keeper_reason"])
+                for rid in c["releases"]:
+                    w.writerow([c["id"], c["rung"], rid, "", "",
+                                "keep" if rid == ra["release_id"] else
+                                "other", "you", ""])
+                w.writerow(["rc-gone", 1, "rel-gone", "", "", "keep", "you",
+                            ""])
+                # a keeper that is not in Album One's cluster any more
+                one = cluster_with(lib, release_of(
+                    lib, cases["1"]["files"][0])["release_id"])
+                w.writerow([one["id"], one["rung"], ra["release_id"], "",
+                            "", "keep", "you", ""])
+            try:
+                rc2, text = plan_run("r-dec")
+            finally:
+                os.remove(dec)
+            sh2 = sheets(os.path.join(p["out"], "plan", "r-dec"))
+            mine = by_src(sh2, *bonus)
+            b1 = by_src(sh2, *cases["10"]["files"][1])
+            stale = sh2.get("plan", {}).get("decisions", {}).get("stale", [])
+            return (default.get("status") == "copy"
+                    and a1.get("status") == "duplicate"
+                    and rc2 == 0 and mine.get("status") == "copy"
+                    and b1.get("status") == "duplicate"
+                    and b1.get("keeper_volume_id") == vid["A"]
+                    and sorted(s["cluster"] for s in stale)
+                    == sorted(["rc-gone", one["id"]])
+                    and any("left this cluster" in s["why"] for s in stale),
+                    "default: bonus %s, A %s; keeping A: bonus %s, B %s "
+                    "of %s; stale %s" % (
+                        default.get("status"), a1.get("status"),
+                        mine.get("status"), b1.get("status"),
+                        b1.get("keeper_volume_id"), stale))
+        record("M4", "a decision changes the keeper; stale ones are listed",
+               m4_decisions)
+
+        def m4_sources_untouched():
+            m4_project()
+            main_plan()
+            after = {k: snapshot(drive[k]) for k in "AB"}
+            return after == m4["before"], "changed: %s" % [
+                k for k in "AB" if after[k] != m4["before"][k]]
+        record("M4", "planning never touches a source drive",
+               m4_sources_untouched)
         record("M6", "case 16: a full copy never writes to a source",
                lambda: needs("copier.py", "M6"))
         record("M6", "case 17: verify reports the corrupted copy",
