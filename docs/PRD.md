@@ -71,9 +71,10 @@ Load-bearing, not decorative — several have already caught real bugs.
 
 1. **Read-only with respect to your music.** Nothing on a source drive is
    moved, renamed, retagged or deleted. Consolidation writes only to
-   registered copy volumes (the NAS library, the essentials drive, cards),
-   from a plan you have reviewed, run with `--execute`, and never overwrites
-   or deletes a file. A damaged copy a reviewed repair plan replaces is
+   registered copy volumes (the NAS Music library and Video share, the
+   essentials drive, cards), from a plan you have reviewed, run with
+   `--execute`, and never overwrites or deletes a file. Video is copied
+   only as you select it, plan by plan, with its original names. A damaged copy a reviewed repair plan replaces is
    moved into quarantine on the same volume, never deleted. Tag writing
    stays opt-in. The audit verifies every path it claims;
    it never modifies one.

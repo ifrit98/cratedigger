@@ -13,12 +13,17 @@ that violates one will be declined however good it otherwise is.
    - A source volume (a drive cratedigger reads music from) is never
      written. Nothing on it is opened for writing, moved, renamed, retagged
      or deleted.
-   - Music and library files are written only to registered copy volumes:
-     role `primary`, `essentials` or `card` (the NAS library, the essentials
-     drive, cards). They are written only from a plan a person has reviewed,
-     run with an explicit `--execute`, and through the one write guard
-     (`guard.py`). Backup, scratch and unregistered volumes never receive
-     them.
+   - Music, video and library files are written only to registered copy
+     volumes: role `primary`, `video`, `essentials` or `card` (the NAS
+     Music library, the NAS Video share, the essentials drive, cards). They
+     are written only from a plan a person has reviewed, run with an
+     explicit `--execute`, and through the one write guard (`guard.py`).
+     Backup, scratch and unregistered volumes never receive them.
+   - Video goes only to the `video` volume, and only the video a person
+     selected for that plan, into the library they chose (Concerts,
+     Movies, TV or Documentaries), with its original folder and file
+     names. Video not selected is skipped and listed, so a later plan can
+     take it.
    - cratedigger's own files (the output folder, the restore record folders)
      go on a drive it is not reading music from, never on a source, backup
      or scratch volume.
