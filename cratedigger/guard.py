@@ -17,6 +17,9 @@ CONTRIBUTING rule 1, as code:
   nothing else, and, given the volumes, only where writable() allows.
 - check_rel() refuses a relative path from a plan or a ledger that could
   leave its volume: absolute, `..`, empty segments, a drive letter.
+- quarantine() moves a damaged file a repair plan replaces into
+  `.cratedigger/quarantine/<run>/` on the same volume: a rename, never a
+  delete, never over a file already there.
 
 Every path handed to the OS is wrapped in volumes.long_path, so paths over
 260 characters work on Windows.
@@ -156,6 +159,33 @@ def place(tmp, final):
         os.rename(t, f)
         return
     remove_own_temp(tmp)
+
+
+def quarantine(final, run_id, vols, cache=None):
+    """Move FINAL, a music file on a copy volume, to
+    `.cratedigger/quarantine/RUN_ID/<its path>` on the same volume.
+
+    Returns the new path. Both ends pass writable(): FINAL as music, the
+    target as cratedigger's own. The target must not exist. Windows' rename
+    refuses an existing name by itself; elsewhere it is checked first,
+    which is safe because the caller holds the copy lock for the volume.
+    """
+    info = writable(final, vols, cache=cache)
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$", run_id or ""):
+        raise Refused("refusing to quarantine under run %r" % run_id)
+    target = os.path.join(info["mount"], OWN_DIR, "quarantine", run_id,
+                          *info["rel"].split("/"))
+    writable(target, vols, own=True, cache=cache)
+    makedirs(os.path.dirname(target), vols, own=True, cache=cache)
+    f, t = volumes.long_path(final), volumes.long_path(target)
+    if not os.path.isfile(f) or os.path.islink(f):
+        raise Refused("refusing to quarantine %s: not a regular file"
+                      % final)
+    if os.path.lexists(t):
+        raise Refused("refusing to quarantine %s: %s already exists"
+                      % (final, target))
+    os.rename(f, t)
+    return target
 
 
 def remove_own_temp(path, vols=None, own=False, cache=None):

@@ -2551,6 +2551,51 @@ def main():
         record("M6", "guard: only copy volumes, never .cratedigger for "
                "music, never overwrite", m6_guard)
 
+        def m6_guard_quarantine():
+            sys.path.insert(0, PKG)
+            import guard as G
+            qv = os.path.join(m6dir, "qvol")
+            os.makedirs(os.path.join(qv, "Artist"), exist_ok=True)
+            f = os.path.join(qv, "Artist", "01.flac")
+            with open(f, "wb") as fh:
+                fh.write(b"damaged")
+            vols = [{"id": "vol-test-Q", "alias": "q", "role": "primary"},
+                    {"id": vid["A"], "alias": "laptop", "role": "source"}]
+            mp = m6_map({qv: "vol-test-Q"})
+            src_file = os.path.join(drive["A"], cases["1"]["files"][0][1])
+
+            def go():
+                got = {}
+                moved = G.quarantine(f, "rq1", vols)
+                got["moved"] = (moved == os.path.join(
+                    qv, ".cratedigger", "quarantine", "rq1", "Artist",
+                    "01.flac") and not os.path.exists(f)
+                    and open(moved, "rb").read() == b"damaged")
+                with open(f, "wb") as fh:
+                    fh.write(b"again")
+                for k, fn in (
+                        ("over an existing one",
+                         lambda: G.quarantine(f, "rq1", vols)),
+                        ("from a source", lambda: G.quarantine(
+                            src_file, "rq2", vols)),
+                        ("a bad run id",
+                         lambda: G.quarantine(f, "../x", vols))):
+                    try:
+                        fn()
+                        got[k] = "allowed"
+                    except G.Refused:
+                        got[k] = "refused"
+                got["kept"] = open(f, "rb").read() == b"again" and \
+                    open(moved, "rb").read() == b"damaged"
+                return got
+            got = with_map(mp, go)
+            ok = (got["moved"] and got["kept"] and all(
+                v == "refused" for k, v in got.items()
+                if k not in ("moved", "kept")))
+            return ok, str(got)
+        record("M6", "quarantine: a rename on the volume, never over a "
+               "file", m6_guard_quarantine)
+
         def m6_no_deletes():
             # every delete or replace in the package, against an allow-list
             pat = re.compile(r"\bos\.(remove|unlink|rmdir|removedirs|"
@@ -2560,7 +2605,7 @@ def main():
                        ("rowstore.py", "replace"): 2,
                        ("tags.py", "replace"): 1,
                        ("plan.py", "rename"): 1,
-                       ("guard.py", "rename"): 2,
+                       ("guard.py", "rename"): 3,
                        ("guard.py", "remove"): 1}
             found = {}
             for fn in sorted(os.listdir(PKG)):
@@ -2928,12 +2973,16 @@ def main():
             done = [run_py(PLAN, ["--check", os.path.join(p["out"], "plan",
                                                           d)], m6_map())
                     for _, d in reps]
-            return (len(done) >= 2 and all("a repair plan" in t for _, t in
+            return (len(done) >= 3 and all("a repair plan" in t for _, t in
                                            done)
-                    and any(rc == 0 for rc, _ in done)
-                    and any(rc != 0 and "still in place" in t
-                            for rc, t in done),
+                    and all(rc == 0 for rc, _ in done),
                     "; ".join("rc %s" % rc for rc, _ in done))
+
+        def latest_repair():
+            out = m6_project()["out"]
+            return sorted((os.path.getmtime(os.path.join(out, "plan", d)), d)
+                          for d in os.listdir(os.path.join(out, "plan"))
+                          if d.startswith("repair-nas-"))[-1][1]
 
         def verify_run6(alias, extra=()):
             p = m6_project()
@@ -3099,21 +3148,25 @@ def main():
             m6["victim"] = pick["path"]
             full = os.path.join(nas6, *pick["path"].split("/"))
             messy.corrupt(full)
+            m6["damaged_sha"] = sha256(full)
             rc, text = verify_run6("nas")
-            plans = sorted(d for d in os.listdir(os.path.join(p["out"],
-                                                              "plan"))
-                           if d.startswith("repair-nas-"))
-            rep = sheets(os.path.join(p["out"], "plan", plans[-1])) \
-                if plans else {}
+            rid = latest_repair()
+            m6["repair1"] = rid
+            rep = sheets(os.path.join(p["out"], "plan", rid))
             row = next((f for f in rep.get("files", [])
                         if f["path"] == pick["path"]), {})
+            crow = next((c for c in rep.get("copies", [])
+                         if c["dest_path"] == pick["path"]), {})
             rc2, text2 = retire_run()
             return (rc == 1 and "damaged" in text and row.get("status") ==
                     "damaged" and row.get("source_volume_id") == "vol-test-U6"
                     and "nas-usb: matches" in row.get("candidates", "")
-                    and rep["plan"]["executable"] is False
-                    and any("still in place" in b for b in
-                            rep["plan"]["not_executable_because"])
+                    and rep["plan"]["executable"] is True
+                    and row.get("replaces_sha256") == m6["damaged_sha"]
+                    and crow.get("replaces_sha256") == m6["damaged_sha"]
+                    and row.get("quarantine_path") == ".cratedigger/"
+                    "quarantine/%s/%s" % (rid, pick["path"])
+                    and "moves to .cratedigger/quarantine" in text
                     and rc2 == 1 and "damaged on nas" in text2,
                     "verify rc %s; repair row %s; retire rc %s" % (
                         rc, {k: row.get(k) for k in ("status",
@@ -3121,6 +3174,107 @@ def main():
                                                      "candidates")}, rc2))
         record("M6", "case 17: verify reports the corrupted copy",
                m6_case17)
+
+        def m6_quarantine_repair():
+            # the repair plan, executed: the damaged file goes to
+            # quarantine, never deleted, and the backup's copy takes its
+            # place; a crash between the two loses nothing
+            p = m6_project()
+            rid = m6["repair1"]
+            rel = m6["victim"]
+            full = os.path.join(nas6, *rel.split("/"))
+            want = ledger_of(nas6)[0][rel]["sha256"]
+            old_ts = float(ledger_of(nas6)[0][rel]["copied_ts"])
+            qfile = os.path.join(nas6, ".cratedigger", "quarantine", rid,
+                                 *rel.split("/"))
+            qlog = os.path.join(nas6, ".cratedigger", "quarantine",
+                                rid + ".csv")
+
+            def rcopy(execute=True, env=None):
+                return run_py(COPIER, ["--config", m6["cfg_b"], "--out",
+                                       p["out"], "--plan", rid]
+                              + (["--execute"] if execute else []),
+                              m6_map(), env_extra=env)
+            r0, t0 = rcopy(execute=False)
+            dry_ok = (r0 == 0 and "will be moved, not deleted" in t0
+                      and sha256(full) == m6["damaged_sha"]
+                      and not os.path.exists(qfile))
+            # the damaged file stays on the NAS, so its replacement needs
+            # room of its own
+            rf, tf = rcopy(env={"CRATEDIGGER_TEST_FREE_BYTES":
+                                str(os.path.getsize(full))})
+            fit_ok = (rf != 0 and "does not fit" in tf
+                      and sha256(full) == m6["damaged_sha"]
+                      and not os.path.exists(qfile))
+            # a copy that fails its check moves nothing
+            rw, tw = rcopy(env={"CRATEDIGGER_TEST_COPY_CRASH": "writeflip:0"})
+            flip_ok = (rw == 1 and sha256(full) == m6["damaged_sha"]
+                       and not os.path.exists(qfile)
+                       and not os.path.exists(full + ".cdpart"))
+            r1, t1 = rcopy(env={"CRATEDIGGER_TEST_COPY_CRASH":
+                                "quarantined:0"})
+            crash_ok = (r1 == 9 and not os.path.exists(full)
+                        and os.path.exists(full + ".cdpart")
+                        and sha256(qfile) == m6["damaged_sha"]
+                        and os.path.exists(qlog))
+            r2, t2 = rcopy()
+            last, _ = ledger_of(nas6)
+            done_ok = (r2 == 0 and sha256(full) == want
+                       and not os.path.exists(full + ".cdpart")
+                       and sha256(qfile) == m6["damaged_sha"]
+                       and float(last[rel]["copied_ts"]) > old_ts
+                       and last[rel]["run"] == rid
+                       and last[rel]["source_volume_id"] == vid["B"])
+            r3, t3 = rcopy()
+            again_ok = r3 == 0 and "0 to do" in t3
+            with open(qlog, encoding="utf-8-sig", newline="") as fh:
+                logged = list(csv.DictReader(fh))
+            log_ok = (len(logged) == 1 and logged[0]["path"] == rel
+                      and logged[0]["sha256"] == m6["damaged_sha"]
+                      and logged[0]["replaced_by_sha256"] == want)
+            # verified on the NAS alone is not enough: the backup's last
+            # verify was before the repair
+            rv, _ = verify_run6("nas")
+            rr, tr = retire_run()
+            rb, _ = verify_run6("nas-usb")
+            ry, ty = retire_run()
+            ok = (dry_ok and fit_ok and flip_ok and crash_ok and done_ok
+                  and again_ok and log_ok
+                  and rv == 0 and rr == 1 and "not verified on nas-usb" in tr
+                  and "1 files outstanding" in tr and rb == 0 and ry == 0)
+            return ok, ("dry %s, fit %s, flip %s, crash %s, done %s, "
+                        "again %s, log %s; verify nas %s, retire %s, verify "
+                        "usb %s, retire %s"
+                        % (dry_ok, fit_ok, flip_ok, crash_ok, done_ok,
+                           again_ok, log_ok, rv, rr, rb, ry))
+        record("M6", "repair: the damaged file goes to quarantine, never "
+               "deleted", m6_quarantine_repair)
+
+        def m6_quarantine_changed():
+            # the file changes after verify measured it: nothing is moved
+            p = m6_project()
+            rel = m6["victim"]
+            full = os.path.join(nas6, *rel.split("/"))
+            before = latest_repair()
+            middle = os.path.getsize(full) // 2
+            messy.corrupt(full, offset=middle)          # in the audio
+            rv, tv = verify_run6("nas")
+            rid = latest_repair()
+            messy.corrupt(full, offset=middle + 64)
+            now = sha256(full)
+            rc, text = run_py(COPIER, ["--config", m6["cfg_b"], "--out",
+                                       p["out"], "--plan", rid, "--execute"],
+                              m6_map())
+            qdir = os.path.join(nas6, ".cratedigger", "quarantine", rid)
+            return (rv == 1 and rid != before and "damaged" in tv
+                    and rc == 1 and "changed since verify" in text
+                    and sha256(full) == now and not os.path.exists(qdir),
+                    "verify rc %s; copy rc %s; unchanged %s; quarantine dir "
+                    "%s: %s" % (rv, rc, sha256(full) == now,
+                                os.listdir(qdir) if os.path.exists(qdir)
+                                else None, text.strip()[-100:]))
+        record("M6", "a file changed since verify is never moved",
+               m6_quarantine_changed)
 
         def m6_repair():
             # the owner moves the damaged file out; verify lists it missing,
@@ -3149,7 +3303,8 @@ def main():
             back = os.path.exists(full) and \
                 sha256(full) == ledger_of(nas6)[0][m6["victim"]]["sha256"]
             rc3, _ = verify_run6("nas")
-            shutil.copy2(full, on_usb)         # the NAS's backup job
+            if back:
+                shutil.copy2(full, on_usb)     # the NAS's backup job
             rc6, _ = verify_run6("nas-usb")
             rc4, text4 = retire_run()
             return (rc == 1 and "missing" in text and rc2 == 0 and back

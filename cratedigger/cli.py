@@ -517,8 +517,14 @@ def volumes_add(args):
                     "its root. Write one with:\n    "
                     f"{PROG} volumes mark {path}")
         sys.exit(f"cannot register {path}: {info.get('error')}{hint}")
+    if target and target.get("id") == vid:
+        sys.exit(f"refusing: this backup was identified as {vid}, the ID of "
+                 f"{target['alias']!r}, by the marker it carries.\n  Plug "
+                 "the backup drive into this machine and register it there, "
+                 "so its own serial\n  identifies it: cratedigger can't tell "
+                 "apart two drives with one ID.")
     clash = next((v for v in vols if v.get("id") == vid), None)
-    if clash and not (target and target.get("id") == vid):
+    if clash:
         sys.exit(f"{vid} is already registered as {clash['alias']!r}")
 
     entry = {"id": vid, "alias": args.alias, "role": args.role,

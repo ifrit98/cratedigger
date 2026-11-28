@@ -21,8 +21,13 @@ writes nothing anywhere. With --execute, in this order:
    source's modification time is copied where the filesystem allows. A
    file already at the destination is left alone: matching, it counts as
    copied; different, the row is refused. Nothing is ever overwritten.
-4. Each copied file gets a row in `.cratedigger/ledger.csv` on the
-   destination: path, size, SHA-256, the audio checksum (with whether it is
+   The one exception is a repair plan's damaged file (`replaces_sha256`):
+   once its healthy copy is written and proven, and only if the file there
+   still has exactly the bytes verify found, it is moved, never deleted,
+   to `.cratedigger/quarantine/<run>/` on the same volume and logged in
+   `.cratedigger/quarantine/<run>.csv`; then the copy takes its place.
+4. Each file written gets a row in `.cratedigger/ledger.csv` on the
+   destination, dated when it was written: path, size, SHA-256, the audio checksum (with whether it is
    exact, and the ffmpeg that made it), the run, the source and the time.
    The ledger is append-only; a reader takes the last row for a path.
 
@@ -57,7 +62,8 @@ LEDGER_COLS = ["path", "size", "sha256", "audio_md5", "audio_md5_exact",
                "ffmpeg", "run", "source_volume_id", "source_path",
                "copied_at", "copied_ts"]
 CHUNK = 1 << 20
-# tests only: "record", "mid:N" or "placed:N" stop the run there;
+# tests only: "record", "mid:N", "placed:N" or "quarantined:N" stop
+# the run there;
 # "readflip:N" and "writeflip:N" spoil the source's bytes as read, or the
 # temporary file as written, for the file after N copied in this run
 CRASH_ENV = "CRATEDIGGER_TEST_COPY_CRASH"
@@ -90,15 +96,19 @@ def read_ledger(path):
     return last
 
 
-def ledger_append(path, row, vols, cache=None):
-    """Append one row, creating the ledger with its header if needed."""
+QUARANTINE_COLS = ["path", "sha256", "moved_to", "replaced_by_sha256",
+                   "source_volume_id", "source_path", "run", "moved_at"]
+
+
+def ledger_append(path, row, vols, cache=None, cols=None):
+    """Append one row, creating the file with its header if needed."""
     guard.writable(path, vols, own=True, cache=cache)
     guard.makedirs(os.path.dirname(path), vols, own=True, cache=cache)
     lp = volumes.long_path(path)
     new = not os.path.exists(lp) or os.path.getsize(lp) == 0
     with open(lp, "a", encoding="utf-8", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=LEDGER_COLS, extrasaction="ignore",
-                           lineterminator="\r\n")
+        w = csv.DictWriter(fh, fieldnames=cols or LEDGER_COLS,
+                           extrasaction="ignore", lineterminator="\r\n")
         if new:
             fh.write("﻿")
             w.writeheader()
@@ -264,7 +274,7 @@ class Copier:
         self.copied = 0
         self.crash = crash_point()
         self.counts = {"copied": 0, "already there": 0, "refused": 0,
-                       "error": 0, "not connected": 0}
+                       "error": 0, "not connected": 0, "replaced": 0}
         self.seen = {}            # guard.writable's cache, per folder
 
     def final(self, row):
@@ -282,12 +292,18 @@ class Copier:
         if result in ("refused", "error"):
             print("  %s %s: %s" % (result, row["dest_path"], detail))
 
-    def add_ledger(self, row):
+    def add_ledger(self, row, fresh=False):
+        """A ledger row for a file now at its destination. A file this run
+        wrote (`fresh`) always gets one dated now, so any verify from before
+        it, of this volume or its backup, no longer counts for it. A repair
+        puts back the bytes the ledger already has, so the row keeps the
+        drive they first came from: the next repair may need it."""
         have = self.ledger.get(row["dest_path"])
-        if have and have.get("sha256") == row["sha256"]:
-            return                # a repair restores what the ledger says
+        same = have if have and have.get("sha256") == row["sha256"] else None
+        if same and not fresh:
+            return
         a = self.audio.get((row["source_volume_id"], row["source_path"])) \
-            or {}
+            or same or {}
         entry = {"path": row["dest_path"], "size": row["size"],
                  "sha256": row["sha256"],
                  "audio_md5": a.get("audio_md5") or "",
@@ -295,8 +311,8 @@ class Copier:
                      a.get("audio_md5_exact"), a.get("audio_md5_exact", "")),
                  "ffmpeg": a.get("ffmpeg") or "",
                  "run": self.meta["run_id"],
-                 "source_volume_id": row["source_volume_id"],
-                 "source_path": row["source_path"],
+                 "source_volume_id": (same or row)["source_volume_id"],
+                 "source_path": (same or row)["source_path"],
                  "copied_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "copied_ts": "%.3f" % time.time()}
         ledger_append(self.lpath, entry, self.vols, cache=self.seen)
@@ -310,13 +326,20 @@ class Copier:
         except guard.Refused as e:
             return self.note(row, "refused", str(e))
         lf = volumes.long_path(final)
+        replaces = row.get("replaces_sha256") or ""
+        replacing = False
         if os.path.lexists(lf):
-            if os.path.isfile(lf) and not os.path.islink(lf) and \
-                    sha256_path(final) == want:
+            regular = os.path.isfile(lf) and not os.path.islink(lf)
+            got = sha256_path(final) if regular else None
+            if got == want:
                 self.add_ledger(row)
                 return self.note(row, "already there")
-            return self.note(row, "refused", "a different file is already "
-                             "there; nothing is overwritten")
+            if not (replaces and got == replaces):
+                return self.note(row, "refused", "a different file is "
+                                 "already there%s; nothing is overwritten"
+                                 % (" (it changed since verify)"
+                                    if replaces else ""))
+            replacing = True
         src = os.path.join(src_root, *row["source_path"].split("/"))
         try:
             st = os.stat(volumes.long_path(src))
@@ -369,6 +392,34 @@ class Copier:
             guard.remove_own_temp(tmp, self.vols, cache=self.seen)
             return self.note(row, "error", "the copy read back differently "
                              "from what was written: check the destination")
+        if replacing:
+            # the healthy copy is written and proven; only now, and only if
+            # the file there still has the bytes verify found, move it aside
+            if sha256_path(final) != replaces:
+                guard.remove_own_temp(tmp, self.vols, cache=self.seen)
+                return self.note(row, "refused", "the file there changed "
+                                 "during the copy; nothing was moved")
+            try:
+                moved = guard.quarantine(final, self.meta["run_id"],
+                                         self.vols, cache=self.seen)
+            except (guard.Refused, OSError) as e:
+                guard.remove_own_temp(tmp, self.vols, cache=self.seen)
+                return self.note(row, "refused", "could not move the "
+                                 "damaged file aside: %s" % e)
+            ledger_append(os.path.join(self.mount, guard.OWN_DIR,
+                                       "quarantine",
+                                       self.meta["run_id"] + ".csv"),
+                          {"path": row["dest_path"], "sha256": replaces,
+                           "moved_to": volumes.relative_to(moved,
+                                                           self.mount),
+                           "replaced_by_sha256": want,
+                           "source_volume_id": row["source_volume_id"],
+                           "source_path": row["source_path"],
+                           "run": self.meta["run_id"],
+                           "moved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
+                          self.vols, cache=self.seen, cols=QUARANTINE_COLS)
+            if self.crash == ("quarantined", self.copied):
+                os._exit(9)
         try:
             guard.place(tmp, final)
         except FileExistsError:
@@ -382,8 +433,8 @@ class Copier:
         self.copied += 1
         if self.crash == ("placed", self.copied):
             os._exit(9)
-        self.add_ledger(row)
-        return self.note(row, "copied")
+        self.add_ledger(row, fresh=True)
+        return self.note(row, "replaced" if replacing else "copied")
 
 
 def main():
@@ -464,18 +515,28 @@ def main():
                 for vid in sorted({r["source_volume_id"] for r in rows})}
     ledger = read_ledger(ledger_path(mount))
 
-    todo, done, need = [], 0, 0
+    todo, done, need, moves = [], 0, 0, []
     for r in rows:
-        lf = volumes.long_path(os.path.join(mount,
-                                            *r["dest_path"].split("/")))
+        final = os.path.join(mount, *r["dest_path"].split("/"))
+        lf = volumes.long_path(final)
         have = ledger.get(r["dest_path"])
-        if have and have.get("sha256") == r["sha256"] and \
+        if r.get("replaces_sha256"):
+            # a repair: only the bytes say whether it is done
+            got = sha256_path(final) if os.path.isfile(lf) else None
+            if got == r["sha256"]:
+                done += 1
+                continue
+            if got == r["replaces_sha256"]:
+                moves.append(r["dest_path"])
+        elif have and have.get("sha256") == r["sha256"] and \
                 os.path.isfile(lf) and \
                 os.path.getsize(lf) == int(r["size"] or 0):
             done += 1
             continue
         todo.append(r)
-        if not os.path.lexists(lf):
+        # a file moved to quarantine stays on the volume, so its
+        # replacement needs room of its own
+        if not os.path.lexists(lf) or r["dest_path"] in moves:
             need += int(r["size"] or 0)
     free = plan.free_space(mount)
     fits = need * (1 + plan.SPARE) <= free
@@ -487,6 +548,14 @@ def main():
     for vid, root in src_root.items():
         print("  source %s: %s" % (alias.get(vid, vid),
                                    root or "NOT CONNECTED"))
+    if moves:
+        print("  %d damaged file%s will be moved, not deleted, to %s/"
+              "quarantine/%s/ before %s replaced:" % (
+                  len(moves), "" if len(moves) == 1 else "s", guard.OWN_DIR,
+                  meta["run_id"], "it is" if len(moves) == 1 else
+                  "they are"))
+        for m in moves[:20]:
+            print("    %s" % m)
     if not args.execute:
         print("dry run: nothing written. Run again with --execute to copy.")
         return 0
@@ -539,9 +608,11 @@ def main():
                 continue
             c.one(r, root)
     n = c.counts
-    print("copied %d, already there %d, refused %d, errors %d, source not "
+    print("copied %d, replaced %d (the damaged files are in %s/quarantine/"
+          "%s/), already there %d, refused %d, errors %d, source not "
           "connected %d; %d done before" % (
-              n["copied"], n["already there"], n["refused"], n["error"],
+              n["copied"], n["replaced"], guard.OWN_DIR, meta["run_id"],
+              n["already there"], n["refused"], n["error"],
               n["not connected"], done))
     print("log: %s" % log_file)
     if n["refused"] or n["error"] or n["not connected"]:

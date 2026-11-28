@@ -351,11 +351,16 @@ cratedigger verify --volume nas --quick         # presence and size only
 cratedigger verify --volume nas --sample 5      # re-hash 5%, at random
 ```
 
-Register the NAS's USB backup as its replica first:
+Register the NAS's USB backup as its replica first, with the backup drive
+plugged into this machine, so cratedigger identifies it by its own serial:
 
 ```bash
 cratedigger volumes add F:\ --alias nas-usb --role backup --replica-of nas
 ```
+
+The backup carries a copy of the NAS's marker, so a backup reached any
+other way would have the NAS's ID. That is refused: cratedigger can't tell
+two drives with one ID apart.
 
 A full verify re-hashes every file in the ledger. A backup is checked
 against the NAS's ledger, or its own copy of it when the NAS isn't
@@ -376,15 +381,29 @@ interrupted copy, are listed too. The report is in `output/verify/`.
 When files on the NAS are damaged or missing, verify writes a repair plan
 (`output/plan/repair-nas-<time>/`, and every record folder). For each file it
 names a healthy copy, from the backup or the drive it came from, whichever
-still matches the ledger's SHA-256 when the plan is made. cratedigger never
-overwrites or deletes a damaged file. Move it out of the library yourself,
-then verify again. The file is now listed as missing, and the new repair
-plan is executable:
+still matches the ledger's SHA-256 when the plan is made. Its `files.csv`
+lists, for each damaged or changed file, the SHA-256 verify found
+(`replaces_sha256`) and where that file will go (`quarantine_path`). Check
+it, then copy:
 
 ```bash
 cratedigger plan --check repair-nas-20261201-090000
+cratedigger copy --plan repair-nas-20261201-090000              # dry run
 cratedigger copy --plan repair-nas-20261201-090000 --execute
 ```
+
+The dry run lists the files that will be moved. For each one, the copier
+writes and checks the healthy copy first. Then, only if the file in the
+library still has the bytes verify found, it moves that file, never deletes
+it, to `.cratedigger/quarantine/repair-nas-<time>/` on the NAS, and puts the
+copy in its place. Each move is logged in
+`.cratedigger/quarantine/repair-nas-<time>.csv`. A file that changed after
+verify is left alone; a cover you replaced on purpose, say, shows up as
+**changed**, so check the list before you run it. Nothing in quarantine is
+removed by cratedigger; delete it yourself once the repair is verified.
+
+A repaired file counts for retire-check only after it is verified again,
+on the NAS and on the backup, after the repair.
 
 cratedigger never writes the backup. If it is damaged, repair the NAS first
 if needed, then let the NAS's backup job refresh it.

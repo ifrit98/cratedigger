@@ -269,6 +269,8 @@ def main():
                  "ffmpeg/ffprobe not found")
             skip("cli: copy, verify, retire-check; clean makes a plan stale",
                  "ffmpeg/ffprobe not found")
+            skip("cli: a backup is registered by its own serial, not the "
+                 "NAS's marker", "ffmpeg/ffprobe not found")
         else:
             album = os.path.join(drive, "Artist", "Album")
             os.makedirs(album)
@@ -388,6 +390,29 @@ def main():
             if os.path.exists(ledger):
                 with open(ledger, encoding="utf-8-sig") as fh:
                     rows = list(csv.DictReader(fh))
+            # a backup the NAS's marker identifies is refused; one with its
+            # own serial that carries the marker is accepted, with a note
+            usb = os.path.join(tmp, "usb")
+            os.makedirs(usb)
+            env[V.MAP_ENV] = json.dumps({drive: "vol-test-D",
+                                         nas: "vol-test-NAS",
+                                         recs: "vol-test-REC",
+                                         usb: "vol-test-NAS"})
+            rb1, tb1 = cd("volumes", "add", usb, "--alias", "nas-usb",
+                          "--role", "backup", "--replica-of", "nas")
+            env[V.MAP_ENV] = json.dumps({drive: "vol-test-D",
+                                         nas: "vol-test-NAS",
+                                         recs: "vol-test-REC",
+                                         usb: {"volume_id": "vol-test-USB",
+                                               "marker": "vol-test-NAS"}})
+            rb2, tb2 = cd("volumes", "add", usb, "--alias", "nas-usb",
+                          "--role", "backup", "--replica-of", "nas")
+            check("cli: a backup is registered by its own serial, not the "
+                  "NAS's marker",
+                  rb1 != 0 and "own serial" in tb1 and rb2 == 0
+                  and "carries a cratedigger marker" in tb2
+                  and os.listdir(usb) == [],
+                  "exit %s %s; %s" % (rb1, rb2, (tb1 + tb2).strip()[-160:]))
             check("cli: copy, verify, retire-check; clean makes a plan stale",
                   rd == 0 and nas1 == [] and "dry run" in td
                   and rx == 0 and len(rows) == 1 and rv == 0

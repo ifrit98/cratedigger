@@ -32,11 +32,13 @@ A `--quick` run never counts.
 A repair plan (`OUTPUT/plan/repair-<alias>-<time>/`, and every record
 folder) names, for each file missing or damaged, a healthy copy: the backup,
 or the drive it was copied from, whichever still matches the ledger's
-SHA-256 when the plan is made. It is executable only when every file in it
-has a healthy copy and none is still in place: cratedigger never overwrites
-or deletes, so a damaged file has to be moved out of the library first, then
-verify run again. A backup is never repaired by cratedigger; the NAS's own
-backup job refreshes it from the NAS.
+SHA-256 when the plan is made. A damaged or changed file still in place is
+listed with the SHA-256 verify found (`replaces_sha256`) and where it will
+go: the copier moves it into `.cratedigger/quarantine/<run>/` on the same
+volume, never deletes it, and only while it still has those bytes, then
+puts the healthy copy in its place. The plan is executable when every file
+in it has a healthy copy. A backup is never repaired by cratedigger; the
+NAS's own backup job refreshes it from the NAS.
 """
 import argparse
 import csv
@@ -61,7 +63,9 @@ FORMAT = "cratedigger-verify/1"
 REHASHED = ("full", "sample")
 BAD = ("missing", "damaged", "changed")
 REPAIR_FILE_COLS = ["volume_id", "path", "status", "detail", "sha256", "size",
-                    "source_volume_id", "source_path", "candidates"]
+                    "source_volume_id", "source_path", "candidates",
+                    "replaces_sha256", "quarantine_path"]
+REPAIR_COPY_COLS = plan.COPY_COLS + ["replaces_sha256"]
 
 
 def check_file(full, rel, want, vid, quick):
@@ -164,16 +168,21 @@ def repair_plan(cfg, cfg_path, out, vol, mount, report_path, bad_rows, vols,
     else:
         sys.exit("could not name the repair plan %s" % stamp)
     files, copies, blockers = [], [], []
-    still = 0
+    unmeasured = 0
     for rel, want, res in bad_rows:
         vid, path, notes = healthy_copy(rel, want, vol, vols, hints)
+        replaces = res.get("sha256") if res["status"] != "missing" else ""
+        if res["status"] != "missing" and not replaces:
+            unmeasured += 1
+        qpath = "/".join([guard.OWN_DIR, "quarantine", run_id, rel]) \
+            if replaces else ""
         files.append({"volume_id": vol["id"], "path": rel,
                       "status": res["status"], "detail": res.get("detail"),
                       "sha256": want.get("sha256"), "size": want.get("size"),
                       "source_volume_id": vid, "source_path": path,
-                      "candidates": "; ".join(notes)})
-        if res["status"] != "missing":
-            still += 1
+                      "candidates": "; ".join(notes),
+                      "replaces_sha256": replaces,
+                      "quarantine_path": qpath})
         if vid:
             copies.append({"sha256": want.get("sha256"),
                            "size": want.get("size"),
@@ -181,17 +190,17 @@ def repair_plan(cfg, cfg_path, out, vol, mount, report_path, bad_rows, vols,
                            "dest_volume_id": vol["id"], "dest_path": rel,
                            "renamed": "", "rename_reason": "",
                            "placed_by": "repair: %s" % res["status"],
-                           "release_id": "", "kind": ""})
+                           "release_id": "", "kind": "",
+                           "replaces_sha256": replaces})
     no_source = [f for f in files if not f["source_volume_id"]]
     if no_source:
         blockers.append("%d files have no healthy copy connected: connect "
                         "the backup or the drive they came from, and verify "
                         "again" % len(no_source))
-    if still:
-        blockers.append("%d damaged or changed files are still in place. "
-                        "cratedigger never overwrites or deletes: move each "
-                        "out of the library, then verify again, which "
-                        "lists them as missing" % still)
+    if unmeasured:
+        blockers.append("%d files differ in size, from a --quick verify, so "
+                        "their bytes weren't checksummed: run a full verify "
+                        "for a plan that can replace them" % unmeasured)
     if not {r["volume_id"] for r in records} - {vol["id"]}:
         blockers.append("no record folder on a drive other than %s"
                         % vol["alias"])
@@ -216,13 +225,16 @@ def repair_plan(cfg, cfg_path, out, vol, mount, report_path, bad_rows, vols,
             "inputs": {"verify_report": {
                 "path": report_path,
                 "sha256": plan.sha256_file(report_path)}},
-            "counts": {"files": len(files), "copy": len(copies)},
+            "counts": {"files": len(files), "copy": len(copies),
+                       "quarantine": sum(1 for f in files
+                                         if f["replaces_sha256"]
+                                         and f["source_volume_id"])},
             "records": records, "executable": not blockers,
             "not_executable_because": blockers, "notes": []}
     sheets = [
         ("volumes.csv", plan.csv_bytes(plan.VOLUME_COLS, vol_rows)),
         ("files.csv", plan.csv_bytes(REPAIR_FILE_COLS, files)),
-        ("copies.csv", plan.csv_bytes(plan.COPY_COLS, copies)),
+        ("copies.csv", plan.csv_bytes(REPAIR_COPY_COLS, copies)),
         ("duplicates.csv", plan.csv_bytes(plan.DUP_COLS, [])),
         ("plan.json", (json.dumps(meta, indent=1, ensure_ascii=False,
                                   sort_keys=True) + "\n").encode("utf-8"))]
@@ -362,6 +374,9 @@ def main():
         for f in files:
             print("  %s %s <- %s" % (f["status"], f["path"],
                                      f["candidates"] or "no copy found"))
+            if f["replaces_sha256"] and f["source_volume_id"]:
+                print("    the file there now moves to %s"
+                      % f["quarantine_path"])
         if meta["executable"]:
             print("executable: cratedigger copy --plan %s --execute"
                   % run_id)

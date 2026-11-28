@@ -62,7 +62,9 @@ restore record. It is also written to every folder under `records` in
 
 A repair plan (`plan/repair-<alias>-<time>/`, written by `verify`) has the
 same files. Its `files.csv` lists each missing or damaged file, the copies
-tried and which one still matches.
+tried and which one still matches; for a file still in place, the SHA-256
+verify found (`replaces_sha256`) and where it will be moved
+(`quarantine_path`). `copies.csv` carries `replaces_sha256` too.
 
 | file | |
 |---|---|
@@ -70,7 +72,7 @@ tried and which one still matches.
 | `retire/<alias>-<time>.csv` | what keeps a drive from being retired, one row per file; fill in `reason` for skipped files you accept |
 | `retire/<alias>-<time>-restores-as-keeper.csv` | the drive's retagged or lossy duplicates (rungs 2 and 3): each restores as its keeper, not byte for byte |
 | `retire_acceptance.csv` | yours: the skipped files you accept leaving behind (`volume_id`, `path`, `reason`, optionally `sha256`) |
-| `logs/copy-<run>-<time>.jsonl` | one copy run, a line per file: copied, already there, refused or error, with why |
+| `logs/copy-<run>-<time>.jsonl` | one copy run, a line per file: copied, replaced, already there, refused or error, with why |
 
 On the NAS, in `.cratedigger/` at its root:
 
@@ -78,7 +80,9 @@ On the NAS, in `.cratedigger/` at its root:
 |---|---|
 | `volume.json` | the marker naming the share (`volumes mark`) |
 | `records/<run-id>/` | the restore record of each plan copied to it |
-| `ledger.csv` | every file copied there: path, size, SHA-256, audio checksum, the run, its source and when. Append-only; the last row for a path counts |
+| `ledger.csv` | every file written there: path, size, SHA-256, audio checksum, the run that wrote it, the drive it first came from, and when. Append-only; the last row for a path counts, and a repair adds a row dated when it wrote the file |
+| `quarantine/<repair-run>/` | the damaged files a repair moved aside, at their library paths. cratedigger never removes them |
+| `quarantine/<repair-run>.csv` | one row per file moved: its path, the SHA-256 it had, where it went, the SHA-256 that replaced it, the copy it came from, when |
 
 Field-by-field detail is in [coltrane.md](coltrane.md) and
 [toolkit.md](toolkit.md).
