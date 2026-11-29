@@ -3929,6 +3929,11 @@ def main():
                "volumes leave-out, and build leaves it out", sf_cli_folder)
 
         def sf_spelled_on():
+            # macOS firmlinks, from canned / paths; on Windows abspath turns
+            # them into drive paths, and the branch never runs there
+            if os.sep != "/":
+                raise Skip("macOS firmlinks: the canned paths need / "
+                           "separators")
             sys.path.insert(0, PKG)
             import volumes as Vo
             disk = {"/", "/Users", "/Users/me", "/Users/me/Music",
