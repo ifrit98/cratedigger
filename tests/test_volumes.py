@@ -14,6 +14,7 @@ import json
 import ntpath
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -211,6 +212,53 @@ def main():
         else:
             check("live: the temp folder's volume is identified", False,
                   str(live.get("error")))
+
+        if os.name == "nt":
+            # The ctypes path against Windows' own answer for the same disk.
+            drive = os.path.splitdrive(tempfile.gettempdir())[0]
+            p = subprocess.run(["cmd", "/c", "vol", drive],
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+            out = p.stdout.decode("ascii", "replace")
+            m = re.search(r"\b([0-9A-F]{4})-([0-9A-F]{4})\b", out)
+            want = m.group(1) + m.group(2) if m else None
+            got = re.sub(r"[^0-9A-F]", "", (live.get("serial") or "").upper())
+            check("live: the serial matches Windows' own vol",
+                  want is not None and got == want,
+                  "cratedigger %s, vol %s: %s" % (got, want,
+                                                   out.strip()[-60:]))
+
+            # A path on another drive: os.path.relpath raises there, and
+            # relative_to must say "outside", not crash. The letter is one no
+            # drive has and Windows doesn't remember as a network mapping, so
+            # nothing is reached or reconnected.
+            import ctypes
+            import string
+            import winreg
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Network") as k:
+                    remembered = {winreg.EnumKey(k, i).upper() for i in
+                                  range(winreg.QueryInfoKey(k)[0])}
+            except OSError:
+                remembered = set()
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+            free = next((c for i, c in enumerate(string.ascii_uppercase)
+                         if i >= 3 and not mask & (1 << i)
+                         and c not in remembered), None)
+            if free is None:
+                skip("relative_to: another drive is outside, not a crash",
+                     "no unused drive letter")
+            else:
+                other = free + ":\\records"
+                here = tempfile.gettempdir()
+                try:
+                    res = (V.relative_to(other, here), V.inside(other, here),
+                           V.relative_to(os.path.join(here, "a"), here))
+                except Exception as e:  # noqa: BLE001 - a crash fails
+                    res = "%s: %s" % (type(e).__name__, e)
+                check("relative_to: another drive is outside, not a crash",
+                      res == (None, False, "a"), "%s vs %s: %s" % (
+                          other, here, res))
 
         # ---- the CLI, as installed ----------------------------------------
         drive = os.path.join(tmp, "drive")

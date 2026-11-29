@@ -58,6 +58,20 @@ jobs:
       - name: Install mutagen (optional extra, required for the tag suite)
         run: pip install mutagen
 
+      # The M4 check of a record folder on another drive letter
+      # (CRATEDIGGER_TEST_SECOND_LETTER in tests/test_consolidate.py) needs a
+      # second letter. subst makes one over a folder on the runner's own disk,
+      # so the check writes nowhere else.
+      - name: Make a second drive letter (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:TEMP "second-letter"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          subst X: $d
+          subst
+          "CRATEDIGGER_TEST_SECOND_LETTER=X:" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Show versions
         run: |
           python --version

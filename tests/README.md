@@ -17,6 +17,30 @@ property applies to its tests.
 | `test_artist_profile` | artist mode is a profile, not a fork: the browser core names no artist, decisions are namespaced per collection, malformed profiles say so |
 | `test_consolidate` | the messy-drive fixture is as messy as it claims, and what each consolidation milestone must do with it (see below) |
 
+## Checks that run only on Windows
+
+- `test_volumes`: the drive serial read through `ctypes` matches `vol` for
+  the temp folder's disk.
+- `test_volumes`: a path on another drive letter, where `os.path.relpath`
+  raises, is outside a folder, not a crash. It uses a letter no drive has,
+  and none Windows remembers as a network mapping, so nothing is reached.
+- `test_consolidate`, M4: a restore record written, read back and checked
+  through another drive letter. It needs a second letter, made with `subst`
+  over a folder on the suite's own disk, and skips without one:
+
+  ```powershell
+  mkdir C:\work\second-letter
+  subst X: C:\work\second-letter
+  $env:CRATEDIGGER_TEST_SECOND_LETTER = "X:"
+  python tests\run_tests.py consolidate
+  subst X: /d                 # removes the letter; the folder stays
+  ```
+
+  It refuses a letter that isn't a `subst` one, or one over another disk,
+  because it writes there. CI's Windows jobs make the letter the same way.
+  `realpath` resolves a `subst` letter to its folder, so this check doesn't
+  reach the other-drive branch above; a real second drive would.
+
 ## The messy-drive fixture
 
 `fixtures/messy.py` builds two fake source drives in a temp directory with

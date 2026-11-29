@@ -130,6 +130,20 @@ def is_root():
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
+SECOND_LETTER_ENV = "CRATEDIGGER_TEST_SECOND_LETTER"
+
+
+def subst_target(letter):
+    """The folder a `subst` drive letter stands for, or None for any other
+    kind of drive (a disk, a stick, a mapped share). Windows only."""
+    import ctypes
+    buf = ctypes.create_unicode_buffer(1024)
+    if not ctypes.windll.kernel32.QueryDosDeviceW(letter, buf, 1024):
+        return None
+    t = buf.value
+    return t[4:] if t.startswith("\\??\\") else None
+
+
 # ----------------------------------------------------------------- the run
 
 def main():
@@ -2136,6 +2150,60 @@ def main():
                     "rc %s, written %s; %s" % (rc, got, text.strip()[-100:]))
         record("M4", "a relative record folder is read from the config's "
                "folder", m4_relative_records)
+
+        def m4_records_other_letter():
+            # Windows: a record folder reached through another drive letter:
+            # written, read back and checked there. The letter comes from
+            # CRATEDIGGER_TEST_SECOND_LETTER and must be a subst letter over a
+            # folder on the suite's own disk, so no real drive is written.
+            # realpath resolves a subst letter to its folder, so this does not
+            # reach relative_to's other-drive branch; test_volumes covers that
+            # with a letter no drive has.
+            if os.name != "nt":
+                raise Skip("Windows only: drive letters")
+            letter = os.environ.get(SECOND_LETTER_ENV, "").strip()
+            letter = letter.rstrip("\\/").upper()
+            if not letter:
+                raise Skip("set %s to a letter made with subst over a folder "
+                           "on this disk" % SECOND_LETTER_ENV)
+            if not re.match(r"^[A-Z]:$", letter):
+                return False, "%s=%r is not a drive letter such as X:" % (
+                    SECOND_LETTER_ENV, letter)
+            target = subst_target(letter)
+            home = os.path.splitdrive(m4dir)[0].upper()
+            if target is None:
+                return False, ("%s is not a subst letter; this check writes "
+                               "there, so it runs only on one" % letter)
+            if os.path.splitdrive(target)[0].upper() != home:
+                return False, ("%s stands for %s, which isn't on %s, the "
+                               "suite's own disk" % (letter, target, home))
+            if letter == home:
+                return False, "the output folder is already on %s" % letter
+            p = m4_project()
+            rec = tempfile.mkdtemp(prefix="cd_records_", dir=letter + "\\")
+            try:
+                cfg = m4_config([os.path.join(m4dir, "recs1"), rec],
+                                "letter.json")
+                mp = m4_map({rec: "vol-test-R4"})
+                rc, text = plan_run("r-letter", cfg, mapping=mp)
+                folder = os.path.join(p["out"], "plan", "r-letter")
+                rc2, check = run_py(PLAN, ["--check", folder], mp)
+                same = []
+                for name in ("files.csv", "plan.json", "SHA256SUMS.txt"):
+                    there = os.path.join(rec, "r-letter", name)
+                    same.append(os.path.exists(there)
+                                and sha256(there) == sha256(
+                                    os.path.join(folder, name)))
+                return (rc == 0 and rc2 == 0 and all(same)
+                        and "verified" in text,
+                        "%s -> %s (realpath %s); plan rc %s, check rc %s, "
+                        "copies %s: %s" % (
+                            letter, target, os.path.realpath(rec), rc, rc2,
+                            same, (check if rc == 0 else text).strip()[-120:]))
+            finally:
+                shutil.rmtree(rec, ignore_errors=True)
+        record("M4", "a record folder reached through another drive letter",
+               m4_records_other_letter)
 
         def m4_record_damaged():
             # a record copy that changes after it was written fails --check,
