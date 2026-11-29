@@ -1411,6 +1411,11 @@ def build_parser():
 
 
 def main():
+    # Names the console's code page can't show (cp1252 on Windows, when
+    # output goes to a pipe) print escaped instead of stopping the command.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     ap = build_parser()
     args = ap.parse_args()
     if not args.cmd:

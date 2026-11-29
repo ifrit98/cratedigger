@@ -23,6 +23,11 @@ SUITES = ["test_credits", "test_dates", "test_sessions", "test_scan",
 
 
 def main():
+    # A result naming a file the console's code page can't show (cp1252 on
+    # Windows, when output goes to a pipe) must print escaped, not crash.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     wanted = sys.argv[1:]
     suites = [s for s in SUITES
               if not wanted or any(w in s for w in wanted)]

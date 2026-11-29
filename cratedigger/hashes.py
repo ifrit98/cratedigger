@@ -145,7 +145,10 @@ def clean_errors(text, paths, rel):
     so a row does not change when the drive is mounted somewhere else."""
     lines = []
     for ln in text.splitlines():
-        ln = re.sub(r" @ 0x[0-9a-fA-F]+", "", ln).strip()
+        # "[flac @ 0x7f8e1c]" on macOS and Linux, "[flac @ 000001D2C3A4B5C0]"
+        # on Windows
+        ln = re.sub(r" @ (?:0x[0-9a-fA-F]+|[0-9a-fA-F]{8,})(?=\])", "",
+                    ln).strip()
         for p in paths:
             if p:
                 ln = ln.replace(p, rel)

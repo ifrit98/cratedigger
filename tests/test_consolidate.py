@@ -998,15 +998,21 @@ def main():
                 fh.write('{"path": "Music/half-writ')    # a crash mid-line
             rc2, _, _, text = hash_drive("A", out=part)
             with open(full, "rb") as a, open(part, "rb") as b:
-                same = a.read() == b.read()
+                want, got = a.read(), b.read()
+            same = want == got
+            first = next(((x, y) for x, y in zip(want.splitlines(),
+                                                 got.splitlines()) if x != y),
+                         None)
             with open(part + ".index.json", encoding="utf-8") as fh:
                 resumed_complete = json.load(fh).get("complete")
             return (rc1 == 3 and len(lines) == 5 and rc2 == 0
                     and stopped_complete is False and resumed_complete is True
                     and "5 already hashed" in text and same,
                     "stopped rc %s with %d rows (complete %s); resumed rc %s; "
-                    "identical %s" % (rc1, len(lines), stopped_complete, rc2,
-                                      same))
+                    "identical %s%s" % (
+                        rc1, len(lines), stopped_complete, rc2, same,
+                        "; first difference %r / %r" % (
+                            first[0][:160], first[1][:160]) if first else ""))
         record("M2", "an interrupted run resumes to the same result",
                m2_resume)
 
@@ -1079,6 +1085,9 @@ def main():
             cleaned = H.clean_errors(
                 "[flac @ 0x7f8e1c] invalid residual in /Volumes/E/x.flac\n",
                 ["/Volumes/E/x.flac"], "x.flac")
+            cleaned_nt = H.clean_errors(
+                "[flac @ 000001d2c3a4b5c0] invalid residual in E:\\x.flac\n",
+                ["E:\\x.flac"], "x.flac")
             ok = (H.native_slicer(20) is None and H.native_slicer(8) is None
                   and H.native_slicer(24) == 3
                   and v20.startswith("not checked") and not d20
@@ -1086,8 +1095,10 @@ def main():
                   and vn.startswith("not checked") and not dn
                   and vs == "short" and ds
                   and H.parse_streaminfo(b"ID3\x04" + b"\0" * 40)[0] is None
-                  and cleaned == ["[flac] invalid residual in x.flac"])
-            return ok, "%s | %s | %s | %s | %s" % (v20, v0, vn, vs, cleaned)
+                  and cleaned == ["[flac] invalid residual in x.flac"]
+                  and cleaned_nt == cleaned)
+            return ok, "%s | %s | %s | %s | %s | %s" % (v20, v0, vn, vs,
+                                                       cleaned, cleaned_nt)
         record("M2", "FLAC checks decline what they cannot verify",
                m2_declines)
 
