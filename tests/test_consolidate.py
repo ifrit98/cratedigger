@@ -802,9 +802,25 @@ def main():
             messy.corrupt(flipped)
             with open(src, "rb") as fh:
                 body = fh.read()
+            id3v2 = b"ID3\x04\x00\x00\x00\x00\x00\x0a" + b"\0" * 10
             with open(os.path.join(cdrive, "id3 first.flac"), "wb") as fh:
-                fh.write(b"ID3\x04\x00\x00\x00\x00\x00\x0a" + b"\0" * 10
-                         + body)
+                fh.write(id3v2 + body)
+            # an ID3v1 tag at the end, which ffmpeg reads as a broken frame
+            id3v1 = b"TAG" + b"Invented Title".ljust(30, b"\0") + b"\0" * 95
+            with open(os.path.join(cdrive, "id3 both ends.flac"), "wb") as fh:
+                fh.write(id3v2 + body + id3v1)
+            with open(flipped, "rb") as fh:
+                bad = fh.read()
+            with open(os.path.join(cdrive, "flipped tagged.flac"),
+                      "wb") as fh:
+                fh.write(id3v2 + bad + id3v1)
+            # a cover picture whose mimetype length is impossible: ffmpeg
+            # complains about the picture and decodes the audio fine
+            pic = (3).to_bytes(4, "big") + (100).to_bytes(4, "big") \
+                + b"\0" * 120
+            with open(os.path.join(cdrive, "cover broken.flac"), "wb") as fh:
+                fh.write(body[:42] + b"\x06" + len(pic).to_bytes(3, "big")
+                         + pic + body[42:])
             shutil.copyfile(src, os.path.join(cdrive, "changing.flac"))
             for ext in (".wv", ".tta"):
                 orig = P(next(r for r in cases["7"]["files"]
@@ -880,15 +896,71 @@ def main():
                   # without crccheck these decode with no error at all
                   and all(c.get("damaged") is True and "CRC" in " ".join(
                       c.get("decode_errors") or []) for c in crc)
-                  # an ID3 tag in front: not verifiable, so not damage
+                  # an ID3 tag in front: checked behind it
                   and i.get("damaged") is False
-                  and i.get("flac_check", "").startswith("not checked")
+                  and i.get("flac_check") == "ok"
                   and i.get("audio_md5") == original.get("audio_md5"))
             return ok, "flipped %s %s; wv/tta %s; id3 %s" % (
                 f.get("flac_check"), f.get("damage"),
                 [c.get("damaged") for c in crc], i.get("flac_check"))
         record("M2", "a flipped byte is caught by CRCs and the FLAC MD5",
                m2_flipped)
+
+        def m2_tags_and_pictures():
+            make_drive_c()
+            rc, rows, _, _ = hashed.get("C") or hash_drive("C")
+            original = hashes_of("A")[1].get(cases["1"]["files"][0][1], {})
+            both = rows.get("id3 both ends.flac", {})
+            cover = rows.get("cover broken.flac", {})
+            bad = rows.get("flipped tagged.flac", {})
+            ok = (both.get("damaged") is False
+                  and both.get("flac_check") == "ok"
+                  and not both.get("decode_errors")
+                  and both.get("audio_md5") == original.get("audio_md5")
+                  and cover.get("damaged") is False
+                  and cover.get("flac_check") == "ok"
+                  and not cover.get("decode_errors")
+                  and "picture" in " ".join(cover.get("picture_errors")
+                                            or [])
+                  and cover.get("audio_md5") == original.get("audio_md5")
+                  # the tags are cut off, the damage still shows
+                  and bad.get("damaged") is True
+                  and bad.get("flac_check") == "mismatch"
+                  and "CRC" in " ".join(bad.get("decode_errors") or []))
+            return ok, "both ends %s %s; cover %s %s %s; flipped %s %s" % (
+                both.get("flac_check"), both.get("decode_errors"),
+                cover.get("flac_check"), cover.get("decode_errors"),
+                cover.get("picture_errors"), bad.get("flac_check"),
+                bad.get("damage"))
+        record("M2", "ID3 tags and a broken cover are not damage; real "
+               "damage behind tags is", m2_tags_and_pictures)
+
+        def m2_stale_reread():
+            # rows the old rules got wrong are read again; others are not
+            make_drive_c()
+            rc, rows, _, _ = hashed.get("C") or hash_drive("C")
+            out = os.path.join(work, "hashes_C.jsonl")
+            old = dict(rows)
+            old["id3 both ends.flac"] = dict(
+                {k: v for k, v in rows["id3 both ends.flac"].items()
+                 if k != "checks"}, damaged=True,
+                damage=["decoded with errors"])
+            old["id3 first.flac"] = dict(
+                {k: v for k, v in rows["id3 first.flac"].items()
+                 if k != "checks"},
+                flac_check="not checked: an ID3 tag comes before fLaC")
+            with open(out, "w", encoding="utf-8") as fh:
+                for p in sorted(old):
+                    fh.write(json.dumps(old[p]) + "\n")
+            rc2, rows2, _, text = hash_drive("C")
+            hashed["C"] = (rc2, rows2, out, text)
+            return (rc2 == 0 and ", 2 to read" in text
+                    and rows2["id3 both ends.flac"].get("damaged") is False
+                    and rows2["id3 first.flac"].get("flac_check") == "ok"
+                    and rows2["flipped.flac"].get("damaged") is True,
+                    text.strip().splitlines()[0][-50:])
+        record("M2", "rows older rules called damaged are read again",
+               m2_stale_reread)
 
         def m2_hires_equal():
             make_drive_c()
@@ -1096,7 +1168,28 @@ def main():
                   and vs == "short" and ds
                   and H.parse_streaminfo(b"ID3\x04" + b"\0" * 40)[0] is None
                   and cleaned == ["[flac] invalid residual in x.flac"]
-                  and cleaned_nt == cleaned)
+                  and cleaned_nt == cleaned
+                  # cover-picture lines are set apart from audio lines
+                  and H.split_errors([
+                      "[mjpeg] unable to decode APP fields: Invalid data",
+                      "[flac] Could not read mimetype from an attached "
+                      "picture.", "[flac] invalid sync code"]) == (
+                      ["[flac] invalid sync code"],
+                      ["[mjpeg] unable to decode APP fields: Invalid data",
+                       "[flac] Could not read mimetype from an attached "
+                       "picture."])
+                  # ID3v2 size is synchsafe; 0x10 adds a 10-byte footer
+                  and H.flac_span(b"ID3\x04\x00\x00\x00\x00\x01\x00",
+                                  b"x" * 128, 1000) == (138, 1000)
+                  and H.flac_span(b"ID3\x04\x00\x10\x00\x00\x00\x0a",
+                                  b"TAG" + b"\0" * 125, 1000) == (30, 872)
+                  and H.flac_span(b"fLaC\0\0\0\x22\0\0",
+                                  b"\0" * 128, 1000) == (0, 1000)
+                  and H.stale({"kind": "audio", "damaged": True})
+                  and not H.stale({"kind": "audio", "damaged": True,
+                                   "checks": H.CHECKS})
+                  and not H.stale({"kind": "audio", "damaged": False,
+                                   "flac_check": "ok"}))
             return ok, "%s | %s | %s | %s | %s | %s" % (v20, v0, vn, vs,
                                                        cleaned, cleaned_nt)
         record("M2", "FLAC checks decline what they cannot verify",

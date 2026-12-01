@@ -30,8 +30,13 @@ mtime, sha256 (the whole file). Audio rows add:
                    was verified: WAV, AIFF, ALAC and lossy files carry no
                    checksum of their own to verify against
   damage           the reasons
-  decode_errors    ffmpeg's error lines for a lossless or DSD file
+  decode_errors    ffmpeg's error lines about the audio of a lossless or
+                   DSD file
   lossy_decode_errors   the same for a lossy file: advisory, never damage
+  picture_errors   ffmpeg's lines about an embedded cover picture (a bad
+                   mimetype, a JPEG it cannot parse): the picture is not
+                   the audio, so these are advisory, never damage
+  checks           CHECKS, the version of these rules the row was made with
 
 A truncated or bit-flipped FLAC can decode with exit status 0. Without
 -err_detect crccheck a flipped byte in FLAC, WavPack or TTA decodes with no
@@ -40,10 +45,20 @@ against its header's MD5. A truncated DSF can decode without error, and
 ffprobe takes its length from the file size, so DSF truncation is not
 detected.
 
+Tags that are not part of the FLAC format: ffmpeg skips an ID3v2 tag in
+front of fLaC by itself, and the header MD5 is read from behind it. An
+ID3v1 tag at the end (the last 128 bytes, starting "TAG") is read by
+ffmpeg as a broken frame, so such a FLAC is decoded from the bytes between
+its tags, fed to  ffmpeg -f flac -i pipe:0 ; by hand, cut the tags off a
+copy and run the command above on the copy.
+
 Rows are appended and flushed as each file finishes, so a stopped run
 resumes where it left off; a file whose size and mtime are unchanged is not
-read again. At the end the file is rewritten sorted by path, one row per
-file, so a resumed run ends identical to one that was never interrupted.
+read again, unless it was called damaged, or its FLAC left unchecked for an
+ID3 tag, under older rules (no "checks", or a lower one): those are read
+again, since these rules may now clear them. At the end the file is
+rewritten sorted by path, one row per file, so a resumed run ends
+identical to one that was never interrupted.
 """
 import argparse
 import hashlib
@@ -64,6 +79,11 @@ WORKERS = 2
 CHUNK = 1 << 20
 STOP_ENV = "CRATEDIGGER_TEST_HASH_STOP_AFTER"   # tests: die after N rows
 MAX_ERROR_LINES = 10
+# 2: picture errors are not damage; FLACs are checked behind ID3 tags
+CHECKS = 2
+# decoders ffmpeg runs on an embedded cover, never on the audio
+PICTURE_CODECS = ("mjpeg", "png", "bmp", "gif", "tiff", "webp", "jpeg2000",
+                  "jpegls")
 
 _ffmpeg_version = None
 
@@ -157,6 +177,46 @@ def clean_errors(text, paths, rel):
     return lines
 
 
+def split_errors(lines):
+    """(audio lines, picture lines): lines about an embedded cover picture
+    say nothing about the audio."""
+    audio, picture = [], []
+    for ln in lines:
+        m = re.match(r"\[([^\]\s]+)\]", ln)
+        if "attached picture" in ln.lower() or (
+                m and m.group(1).lower() in PICTURE_CODECS):
+            picture.append(ln)
+        else:
+            audio.append(ln)
+    return audio, picture
+
+
+def flac_span(head, tail, size):
+    """(start, end) of the FLAC stream in a file of SIZE bytes, from its
+    first 10 and last 128 bytes: behind an ID3v2 tag in front, before an
+    ID3v1 tag at the end. (0, SIZE) when there is neither."""
+    start, end = 0, size
+    if len(head) >= 10 and head[:3] == b"ID3" and head[3] < 0xFF \
+            and all(b < 0x80 for b in head[6:10]):
+        n = 0
+        for b in head[6:10]:
+            n = n << 7 | b
+        start = 10 + n + (10 if head[5] & 0x10 else 0)   # 0x10: a footer
+    if len(tail) == 128 and tail[:3] == b"TAG" and size - 128 > start:
+        end = size - 128
+    return start, end
+
+
+def stale(row):
+    """True for a row older rules called damaged, or whose FLAC they left
+    unchecked for an ID3 tag: these rules may clear it."""
+    if not row or row.get("kind") != "audio" \
+            or (row.get("checks") or 0) >= CHECKS:
+        return False
+    return bool(row.get("damaged")) or (row.get("flac_check") or "") \
+        .startswith("not checked: an ID3 tag")
+
+
 # --------------------------------------------------------------- reading
 
 def sha256_of(full):
@@ -188,15 +248,42 @@ def probe_streams(full):
             or st.get("duration")}
 
 
-def decode(full, size, native_bytes):
-    """Decode the first audio stream to s32le. Returns md5, decoded bytes,
-    the native-depth MD5 (or None), stderr text, and an error or None."""
-    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-err_detect", "crccheck",
-           "-i", volumes.short_path(full),
-           "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-"]
+def feed(full, span, sink):
+    """Copy bytes START:END of FULL (opened read-only) into SINK, then close
+    it. ffmpeg may stop reading early; that is its error to report."""
+    start, end = span
+    try:
+        with open(full, "rb") as fh:
+            fh.seek(start)
+            left = end - start
+            while left > 0:
+                block = fh.read(min(CHUNK, left))
+                if not block:
+                    break
+                sink.write(block)
+                left -= len(block)
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            sink.close()
+        except OSError:
+            pass
+
+
+def decode(full, size, native_bytes, span=None):
+    """Decode the first audio stream to s32le: the whole file, or with
+    SPAN only that byte range of a FLAC, fed through a pipe. Returns md5,
+    decoded bytes, the native-depth MD5 (or None), stderr text, and an
+    error or None."""
+    source = ["-f", "flac", "-i", "pipe:0"] if span \
+        else ["-i", volumes.short_path(full)]
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-err_detect", "crccheck"] \
+        + source + ["-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-"]
     try:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE)
+                             stderr=subprocess.PIPE,
+                             stdin=subprocess.PIPE if span else None)
     except OSError as e:
         return None, 0, None, "", "ffmpeg: %s" % e
     err_chunks = []
@@ -204,6 +291,10 @@ def decode(full, size, native_bytes):
         p.stderr.read()))
     reader.daemon = True
     reader.start()
+    if span:
+        writer = threading.Thread(target=feed, args=(full, span, p.stdin))
+        writer.daemon = True
+        writer.start()
     # a stalled old drive must not hang the run: at least 2 MB/s, or give up
     limit = 120 + size / 2e6
     timed_out = threading.Event()
@@ -265,11 +356,23 @@ def hash_file(task):
     info = probe or probe_streams(full)
     codec = info.get("codec")
     family = census.codec_family(codec)
-    si = why_not = None
+    si = why_not = span = None
     if codec == "flac":
         try:
             with open(full, "rb") as fh:
+                head = fh.read(10)
+                if row["size"] >= 138:
+                    fh.seek(row["size"] - 128)
+                    tail = fh.read(128)
+                else:
+                    tail = b""
+                start, end = flac_span(head, tail, row["size"])
+                fh.seek(start)
                 si, why_not = parse_streaminfo(fh.read(42))
+            if why_not and start:
+                why_not += " behind its ID3 tag"
+            if end < row["size"] and si:
+                span = (start, end)
         except OSError as e:
             why_not = "header unreadable: %s" % (e.strerror or e)
     native_bytes = None
@@ -277,8 +380,9 @@ def hash_file(task):
         native_bytes = native_slicer(si["bits"])
 
     md5, nbytes, native_md5, stderr, err = decode(full, row["size"],
-                                                  native_bytes)
-    errors = clean_errors(stderr, [full, volumes.short_path(full)], rel)
+                                                  native_bytes, span)
+    errors, picture = split_errors(
+        clean_errors(stderr, [full, volumes.short_path(full)], rel))
     channels = (si or {}).get("channels") or info.get("channels")
     try:
         channels = int(channels) if channels else None
@@ -316,6 +420,9 @@ def hash_file(task):
             row["decode_errors"] = errors[:MAX_ERROR_LINES]
         else:
             row["lossy_decode_errors"] = errors[:MAX_ERROR_LINES]
+    if picture:
+        row["picture_errors"] = picture[:MAX_ERROR_LINES]
+    row["checks"] = CHECKS
     row["damaged"] = bool(damage)
     if damage:
         row["damage"] = damage
@@ -394,7 +501,7 @@ def main():
         full = os.path.join(base, *rel.split("/"))
         old = rows.get(rel)
         if rowstore.reusable(old, full, args.retry_errors) \
-                and old.get("kind") == kind:
+                and old.get("kind") == kind and not stale(old):
             reused += 1
             continue
         p = probe.get(rel)
